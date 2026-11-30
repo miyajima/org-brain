@@ -397,6 +397,8 @@ function compressedBytes(value: unknown): number {
 }
 
 describe("dashboard local performance acceptance", () => {
+  // The test timeout includes seeding the full fixture on shared CI runners.
+  // Response latency and size are checked separately below.
   it("keeps bounded dashboard projections responsive at 100k memories", async () => {
     const database = new DatabaseSync(":memory:");
     try {
@@ -503,5 +505,5 @@ describe("dashboard local performance acceptance", () => {
     } finally {
       database.close();
     }
-  }, 120_000);
+  }, 180_000);
 });
