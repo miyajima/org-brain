@@ -77,7 +77,7 @@ test('confirm blocks remote delivery and extraction even when both are enabled',
   } finally {await rm(root,{recursive:true,force:true});}
 });
 
-test('eager mode closes a context-enrichment miss with one verified secret-safe memory',async()=>{
+test('eager mode skips unattested retrieval-gap drafts by default and preserves secret-safe legacy capture',async()=>{
   const root=await mkdtemp(join(tmpdir(),'local-eager-flow-'));
   try {
     const dbPath=join(root,'memory.sqlite'),workspaces=join(root,'workspaces.json'),envFile=join(root,'empty.env'),transcript=join(root,'turn.jsonl');
@@ -106,7 +106,15 @@ test('eager mode closes a context-enrichment miss with one verified secret-safe 
     await writeFile(transcript,rows.map(x=>JSON.stringify(x)).join('\n')+'\n');
     const env={...getDefaultEnvironment(),ORGBRAIN_HOOK_ENV_FILES:envFile,ORGBRAIN_WORKSPACES_FILE:workspaces,ORGBRAIN_LOCAL_DB:dbPath,
       ORGBRAIN_ENABLE_CLOUD_MEMORY:'false',ORGBRAIN_ENABLE_ORG_SHARING:'false',ORGBRAIN_MEMORY_EXTRACTION_MODE:'off',ORGBRAIN_TENANT_ID:'tenant'};
-    const output=JSON.parse(execFileSync(process.execPath,['--no-warnings',cli,'event','ingest','codex-stop'],{env,input:JSON.stringify({hook_event_name:'Stop',session_id:'session-eager',turn_id:'turn-eager',cwd:root,transcript_path:transcript,last_assistant_message:finalText}),encoding:'utf8'}));
+    const input=JSON.stringify({hook_event_name:'Stop',session_id:'session-eager',turn_id:'turn-eager',cwd:root,transcript_path:transcript,last_assistant_message:finalText});
+    const args=['--no-warnings',cli,'event','ingest','codex-stop'];
+    const skipped=JSON.parse(execFileSync(process.execPath,args,{env,input,encoding:'utf8'}));
+    assert.equal(skipped.ok,true);
+    assert.equal(skipped.inserted,0);
+    assert.equal(skipped.reason_code,'eager-no-safe-durable-candidate');
+    assert.equal((await memories(new LocalMemoryStore(dbPath),'tenant')).length,0);
+
+    const output=JSON.parse(execFileSync(process.execPath,args,{env:{...env,ORGBRAIN_MEMORY_AUTO_SAVE_CLASSIFIED:'false'},input,encoding:'utf8'}));
     assert.equal(output.ok,true);
     assert.equal(output.created,1,JSON.stringify(output));
     assert.equal(output.capture_v2_shadow.latest_retrieval,'miss');
@@ -132,6 +140,10 @@ test('eager mode persists a verified explicit observation without requiring a re
     await writeFile(envFile,'ORGBRAIN_LOCAL_HOOK_CAPTURE=true\n');
     await writeFile(workspaces,JSON.stringify({version:3,workspaces:{[root]:{tenant_id:'tenant',project_id:'project',default_work_type:'implementation',memory_learning_mode:'eager',memory_capture_v2_mode:'on'}}}));
     const userDecision='確定した決定・理由・再利用条件だけをOrgBrainに保存する方針を採用します。';
+    const rationale='Wikiは説明と原資料を保持し、OrgBrainは再利用可能な判断索引に限定すると重複と検索ノイズを抑えられる。';
+    const reuseWhen='Source-backed knowledge maintenance confirms a durable decision or execution lesson.';
+    const constraint='Do not copy page bodies or raw sources.';
+    const userStatement=[userDecision,rationale,reuseWhen,constraint].join(' ');
     const rawPageExcerpt='原資料の本文サンプル。記憶本文にコピーしない。';
     const finalText=`決定事項だけを軽量に保存する方式へ更新しました。\n${rawPageExcerpt}`;
     const observation={
@@ -141,12 +153,12 @@ test('eager mode persists a verified explicit observation without requiring a re
       decision_type:'implementation',decision_key:'llm-wiki-memory-index',
       question:'LLM Wikiの知識をOrgBrainへどの粒度で保存しますか？',
       decision:userDecision,
-      rationale:'Wikiは説明と原資料を保持し、OrgBrainは再利用可能な判断索引に限定すると重複と検索ノイズを抑えられる。',
-      reuse_when:'Source-backed knowledge maintenance confirms a durable decision or execution lesson.',
-      constraints:['Do not copy page bodies or raw sources.'],
+      rationale,
+      reuse_when:reuseWhen,
+      constraints:[constraint],
       alternatives:[{alternative:'Mirror the full Wiki page into OrgBrain.',reason_rejected:'Duplicates source content and expands retrieval noise.'}],
       evidence_selectors:[
-        {type:'user_statement',ref:userDecision,supports:['decision','rationale']},
+        {type:'user_statement',ref:userStatement,supports:['decision','rationale']},
         {type:'command',ref:'node --version',supports:['observed_outcome']}
       ],
       gaps:[]
@@ -155,7 +167,7 @@ test('eager mode persists a verified explicit observation without requiring a re
     assert.equal(observed.accepted,true,JSON.stringify(observed));
     const rows=[
       {type:'turn_context',payload:{turn_id:'turn-eager-observation',cwd:root}},
-      {type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:userDecision}]}},
+      {type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:userStatement}]}},
       {type:'response_item',payload:{type:'function_call',call_id:'verify',name:'exec_command',arguments:JSON.stringify({cmd:'node --version'})}},
       {type:'response_item',payload:{type:'function_call_output',call_id:'verify',output:JSON.stringify({exit_code:0,status:'succeeded'})}},
       {type:'response_item',payload:{type:'function_call',call_id:'observe',name:'orgbrain_memory_observe',arguments:JSON.stringify(observation)}},
@@ -174,7 +186,7 @@ test('eager mode persists a verified explicit observation without requiring a re
     assert.equal(stored.length,1);
     assert.equal(stored[0].kind,'decision');
     assert.ok(stored[0].content.includes(observation.decision));
-    assert.ok(stored[0].content.includes(`採用時の条件を含むユーザー原文: ${userDecision}`));
+    assert.ok(stored[0].content.includes(`採用時の条件を含むユーザー原文: ${userStatement}`));
     assert.equal(stored[0].rationale,observation.rationale);
     assert.equal(stored[0].reuse_rule,observation.reuse_when);
     assert.ok(!stored[0].content.includes(rawPageExcerpt));

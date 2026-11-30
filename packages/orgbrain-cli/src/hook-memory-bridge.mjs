@@ -1242,13 +1242,16 @@ export async function ingestHookEvent(sourceInput, payloadInput, options = {}) {
       confirmation_continuation: confirmationContinuation });
   }
   if (inputSourceName === "codex-stop" && workspace.memoryLearningMode === "eager") {
-    const eagerRecords = [...verifiedObservedRecords, ...(extractionPrepared?.eagerRecords ?? [])]
+    const classifyLocalCapture = classifiedAutoSaveEnabled() && !memoryMode.cloudWritesAllowed && process.env.ORGBRAIN_LOCAL_HOOK_CAPTURE !== 'false';
+    // Successful commands alone do not attest the claims in retrieval-gap drafts.
+    const legacyEagerRecords = classifyLocalCapture ? [] : extractionPrepared?.eagerRecords ?? [];
+    const eagerRecords = [...verifiedObservedRecords, ...legacyEagerRecords]
       .filter((item, index, all) => all.findIndex((candidate) =>
         (candidate.canonicalKey && candidate.canonicalKey === item.canonicalKey)
         || candidate.externalKey === item.externalKey
       ) === index)
       .slice(0, MEMORY_CAPTURE_HOOK_PROFILE.max_candidates);
-    if (classifiedAutoSaveEnabled() && !memoryMode.cloudWritesAllowed && process.env.ORGBRAIN_LOCAL_HOOK_CAPTURE !== 'false' && learningReviewCandidates.length) {
+    if (classifyLocalCapture && learningReviewCandidates.length) {
       const { DEFAULT_LOCAL_DB } = await import('./lib/local-memory-store.mjs');
       const { TaskCommitmentStore, taskKeyFromHookPayload } = await import('./lib/task-commitment-store.mjs');
       const candidates = learningReviewCandidates.filter(candidate => !eagerRecords.some(item => candidate.item?.external_key === item.externalKey));
