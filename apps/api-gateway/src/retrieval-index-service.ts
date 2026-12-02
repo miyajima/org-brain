@@ -118,10 +118,11 @@ export class CloudflareVectorRetrievalIndex implements RetrievalIndex {
     if (failure) throw failure.reason;
   }
 
-  async remove(_tenantId: string, ids: string[], beforeWrite?: () => Promise<void>): Promise<void> {
+  async remove(_tenantId: string, ids: string[], beforeWrite?: (ids: string[]) => Promise<void>): Promise<void> {
     for (let offset = 0; offset < ids.length; offset += DELETE_BATCH_SIZE) {
-      await beforeWrite?.();
-      await this.index.deleteByIds(ids.slice(offset, offset + DELETE_BATCH_SIZE));
+      const batch = ids.slice(offset, offset + DELETE_BATCH_SIZE);
+      await beforeWrite?.(batch);
+      await this.index.deleteByIds(batch);
     }
   }
 
@@ -821,15 +822,34 @@ async function claimV4Repair(env: Env, tenantId: string, memoryId: string) {
      RETURNING lease_id`
   ).bind(tenantId, memoryId, leaseId, now + V4_REPAIR_LEASE_MS, now).first();
   if (!lease) throw new HttpError(409, "retrieval_repair_in_progress", "Retrieval repair is already running for a memory in this batch");
+  const refresh = async () => {
+    const now = Date.now();
+    const refreshed = await env.OPEN_BRAIN_DB.prepare(
+      `UPDATE retrieval_projection_v4_repair_leases SET lease_expires_at = ?
+       WHERE tenant_id = ? AND memory_id = ? AND lease_id = ? AND lease_expires_at > ?
+       RETURNING lease_id`
+    ).bind(now + V4_REPAIR_LEASE_MS, tenantId, memoryId, leaseId, now).first();
+    if (!refreshed) throw new HttpError(409, "retrieval_repair_lease_expired", "Retrieval repair lease expired; retry this batch");
+  };
   return {
-    async refresh() {
-      const now = Date.now();
-      const refreshed = await env.OPEN_BRAIN_DB.prepare(
-        `UPDATE retrieval_projection_v4_repair_leases SET lease_expires_at = ?
-         WHERE tenant_id = ? AND memory_id = ? AND lease_id = ? AND lease_expires_at > ?
-         RETURNING lease_id`
-      ).bind(now + V4_REPAIR_LEASE_MS, tenantId, memoryId, leaseId, now).first();
-      if (!refreshed) throw new HttpError(409, "retrieval_repair_lease_expired", "Retrieval repair lease expired; retry this batch");
+    refresh,
+    async write(statements: D1PreparedStatement[]) {
+      const guard = env.OPEN_BRAIN_DB.prepare(
+        `INSERT INTO retrieval_projection_v4_repair_guards(lease_id, ok)
+         SELECT ?, EXISTS (
+           SELECT 1 FROM retrieval_projection_v4_repair_leases
+           WHERE tenant_id = ? AND memory_id = ? AND lease_id = ?
+         )`
+      ).bind(leaseId, tenantId, memoryId, leaseId);
+      const clear = env.OPEN_BRAIN_DB.prepare(
+        "DELETE FROM retrieval_projection_v4_repair_guards WHERE lease_id = ?"
+      ).bind(leaseId);
+      try {
+        await env.OPEN_BRAIN_DB.batch([guard, ...statements, clear]);
+      } catch (error) {
+        await refresh();
+        throw error;
+      }
     },
     async release() {
       await env.OPEN_BRAIN_DB.prepare(
@@ -839,32 +859,54 @@ async function claimV4Repair(env: Env, tenantId: string, memoryId: string) {
   };
 }
 
-async function writeV4RepairVectors(
+async function mutateV4RepairVectors(
   env: Env,
   index: CloudflareVectorRetrievalIndexV3,
   lease: Awaited<ReturnType<typeof claimV4Repair>>,
   tenantId: string,
   memoryId: string,
-  documents: RetrievalIndexDocument[]
+  mutation: { documents: RetrievalIndexDocument[] } | { staleIds: string[] }
 ) {
   const submitted = new Set<string>();
+  const beforeWrite = async (ids: string[]) => {
+    // Embedding can outlast ownership. Verify the lease immediately before
+    // each remote mutation, including later batches of the same memory.
+    await lease.refresh();
+    for (const id of ids) submitted.add(id);
+  };
   try {
-    await index.upsert(documents, async (ids) => {
-      // Embedding can outlast ownership. Verify the lease immediately before
-      // each remote mutation, including later batches of the same memory.
-      await lease.refresh();
-      for (const id of ids) submitted.add(id);
-    });
+    if ("staleIds" in mutation) await index.remove(tenantId, mutation.staleIds, beforeWrite);
+    else await index.upsert(mutation.documents, beforeWrite);
     await lease.refresh();
   } catch (error) {
     if (submitted.size > 0) {
-      // A mutation already in flight may have landed after a takeover.
-      // Remove only attempted IDs absent from the current D1 projection.
-      const current = await env.OPEN_BRAIN_DB.prepare(
-        "SELECT id FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
-      ).bind(tenantId, memoryId).all<{ id: string }>();
-      for (const { id } of current.results) submitted.delete(id);
-      await index.remove(tenantId, [...submitted]);
+      // A remote operation may finish after a takeover. Reconcile only its
+      // submitted IDs against the current projection.
+      const readCurrent = () => env.OPEN_BRAIN_DB.prepare(
+        `SELECT id, memory_id, tenant_id, project_id, unit_type, speaker, text, created_at AS updated_at
+         FROM memory_retrieval_units_v4
+         WHERE tenant_id = ? AND memory_id = ? AND id IN (SELECT value FROM json_each(?))`
+      ).bind(tenantId, memoryId, JSON.stringify([...submitted])).all<Omit<RetrievalIndexDocument, "entities">>();
+      let current = (await readCurrent()).results;
+      if ("staleIds" in mutation) {
+        await index.upsert(current.map((row) => ({ ...row, entities: [] })));
+      } else {
+        const liveIds = new Set(current.map(({ id }) => id));
+        await index.remove(tenantId, [...submitted].filter((id) => !liveIds.has(id)));
+      }
+      // A subsequent repair can publish while the compensation is in flight.
+      // Apply only membership changes until the touched IDs match D1 again.
+      while (true) {
+        const latest = (await readCurrent()).results;
+        const previousIds = new Set(current.map(({ id }) => id));
+        const latestIds = new Set(latest.map(({ id }) => id));
+        const removed = [...previousIds].filter((id) => !latestIds.has(id));
+        const added = latest.filter(({ id }) => !previousIds.has(id));
+        if (removed.length === 0 && added.length === 0) break;
+        await index.remove(tenantId, removed);
+        await index.upsert(added.map((row) => ({ ...row, entities: [] })));
+        current = latest;
+      }
     }
     throw error;
   }
@@ -995,24 +1037,26 @@ export async function backfillV4RetrievalUnits(
             "SELECT id FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
           ).bind(row.tenant_id, row.id).all<{ id: string }>();
           const newIds = new Set(units.map(({ id }) => id));
-          await repairIndex.remove(row.tenant_id,
-            previous.results.map(({ id }) => id).filter((id) => !newIds.has(id)), lease.refresh);
+          await mutateV4RepairVectors(env, repairIndex, lease, row.tenant_id, row.id, {
+            staleIds: previous.results.map(({ id }) => id).filter((id) => !newIds.has(id))
+          });
         }
         // Persist the new IDs before any vector upsert. A failed upsert leaves the
         // memory eligible for repair and supplies the IDs to clean up on retry.
         await lease.refresh();
-        await env.OPEN_BRAIN_DB.batch(statements);
+        await lease.write(statements);
         if (repairIndex) {
-          await writeV4RepairVectors(env, repairIndex, lease, row.tenant_id, row.id,
-            units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at })));
+          await mutateV4RepairVectors(env, repairIndex, lease, row.tenant_id, row.id, {
+            documents: units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at }))
+          });
           const readyIds = units.filter((unit) => unit.extraction_state === "ready").map(({ id }) => id);
           if (readyIds.length > 0) {
-            await env.OPEN_BRAIN_DB.prepare(
+            await lease.write([env.OPEN_BRAIN_DB.prepare(
               `UPDATE memory_retrieval_units_v4
                SET extraction_state = 'ready', degraded_reason = NULL
                WHERE tenant_id = ? AND memory_id = ? AND degraded_reason = ?
                  AND id IN (SELECT value FROM json_each(?))`
-            ).bind(row.tenant_id, row.id, pendingIndexReason, JSON.stringify(readyIds)).run();
+            ).bind(row.tenant_id, row.id, pendingIndexReason, JSON.stringify(readyIds))]);
           }
         }
       } else {

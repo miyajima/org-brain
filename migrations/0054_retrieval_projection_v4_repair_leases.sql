@@ -5,3 +5,9 @@ CREATE TABLE retrieval_projection_v4_repair_leases (
   lease_expires_at INTEGER NOT NULL,
   PRIMARY KEY (tenant_id, memory_id)
 );
+
+-- A lost lease aborts the entire projection batch.
+CREATE TABLE retrieval_projection_v4_repair_guards (
+  lease_id TEXT PRIMARY KEY,
+  ok INTEGER NOT NULL CHECK (ok = 1)
+);

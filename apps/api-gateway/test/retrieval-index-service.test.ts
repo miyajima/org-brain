@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { memoryD1Fixture } from "./fixtures/memory-d1";
+import { sha256 } from "@org-brain/shared";
 import {
   CloudflareVectorRetrievalIndex,
   EMBEDDING_MODEL_V3,
@@ -11,12 +12,17 @@ import {
 } from "../src/retrieval-index-service";
 
 describe("targeted v4 repair over the operations API", () => {
-  it.each(["none", "d1", "vectorize", "overlap", "expired lease", "expires during embedding", "expires during upsert"])(
+  it.each([
+    "none", "d1", "vectorize", "overlap", "expired lease", "expires during embedding",
+    "expires during upsert", "expires during delete", "expires during D1 commit"
+  ])(
     "repairs only eligible memories and preserves the checkpoint (transient failure: %s)", async (failure) => {
     const { env, sql } = memoryD1Fixture();
     let attempts = 0;
     let vectorWrites = 0;
     let embeddings = 0;
+    const unchangedText = "Rollback requires a checksum.";
+    const previousUnitId = `rv4_${(await sha256(["a-unprojected", "atomic", "0", unchangedText].join("\0"))).slice(0, 27)}`;
     let fail = failure === "d1" || failure === "vectorize";
     let unblockVectorize!: () => void;
     let vectorizeStarted!: () => void;
@@ -32,8 +38,9 @@ describe("targeted v4 repair over the operations API", () => {
         return { data: input.text?.map(() => [0.1, 0.2, 0.3]) };
       }
       attempts += 1;
+      const keepPrevious = failure === "expires during delete" ? attempts !== 1 : attempts === 1;
       return { response: { synopsis: "A checksum is required.", units: [{
-        text: attempts === 1 ? "Rollback requires a checksum." : "Check the checksum before rollback.", unit_type: "atomic"
+        text: keepPrevious ? unchangedText : "Check the checksum before rollback.", unit_type: "atomic"
       }] } };
     });
     const vectors = new Set(["old-degraded", "still-ready"]);
@@ -51,16 +58,27 @@ describe("targeted v4 repair over the operations API", () => {
       return { mutationId: "test-upsert" };
     });
     const deleteByIds = vi.fn(async (ids: string[]) => {
+      if (failure === "expires during delete" && ids.includes(previousUnitId)) {
+        vectorizeStarted();
+        await blocked;
+      }
       for (const id of ids) vectors.delete(id);
       return { mutationId: "test-delete" };
     });
     const batchStatements = env.OPEN_BRAIN_DB.batch.bind(env.OPEN_BRAIN_DB);
     const database = env.OPEN_BRAIN_DB;
+    let projectionBatches = 0;
     database.batch = async (statements) => {
-      if (failure === "d1" && fail &&
-          (statements as Array<{ _query?: string }>).some(({ _query }) => _query?.includes("INSERT INTO memory_retrieval_units_v4("))) {
-        fail = false;
-        throw new Error("simulated D1 batch failure");
+      if ((statements as Array<{ _query?: string }>).some(({ _query }) => _query?.includes("INSERT INTO memory_retrieval_units_v4("))) {
+        projectionBatches += 1;
+        if (failure === "d1" && fail) {
+          fail = false;
+          throw new Error("simulated D1 batch failure");
+        }
+        if (failure === "expires during D1 commit" && projectionBatches === 1) {
+          vectorizeStarted();
+          await blocked;
+        }
       }
       return batchStatements(statements);
     };
@@ -90,6 +108,13 @@ describe("targeted v4 repair over the operations API", () => {
         sql.prepare(`INSERT INTO memory_retrieval_units_v4(id, memory_id, tenant_id, project_id, unit_type,
           text, content_hash, extractor, extractor_version, extraction_state, created_at)
           VALUES(?, ?, 'default', 'repair', 'atomic', 'Old projection', 'hash', 'test', '1', ?, 1)`).run(id, memory, state);
+      }
+      if (failure === "expires during delete") {
+        sql.prepare(`INSERT INTO memory_retrieval_units_v4(id, memory_id, tenant_id, project_id, unit_type,
+          text, content_hash, extractor, extractor_version, extraction_state, created_at)
+          VALUES(?, 'a-unprojected', 'default', 'repair', 'atomic', ?, 'hash', 'test', '1', 'degraded', 1)`)
+          .run(previousUnitId, unchangedText);
+        vectors.add(previousUnitId);
       }
       sql.exec(`INSERT INTO retrieval_projection_v4_backfills(tenant_id, project_id, cursor, state, updated_at)
         VALUES('default', 'repair', 'old-checkpoint', 'complete', 1)`);
@@ -150,7 +175,9 @@ describe("targeted v4 repair over the operations API", () => {
           unit.extractor === "workers-ai" && unit.extraction_state === "ready")).toBe(true);
       expect(sql.prepare("SELECT COUNT(*) AS n FROM memory_retrieval_units_v4_fts WHERE memory_id = 'b-degraded'").get()?.n)
         .toBeGreaterThan(0);
-      expect(upsert).toHaveBeenCalledTimes(failure === "vectorize" || failure === "expires during upsert" ? 3 : 2);
+      expect(upsert).toHaveBeenCalledTimes(
+        ["vectorize", "expires during upsert", "expires during delete"].includes(failure) ? 3 : 2
+      );
       expect(deleteByIds).toHaveBeenCalledWith(["old-degraded"]);
       expect([...vectors].sort()).toEqual(units.map((unit: { id: string }) => unit.id).sort());
       expect(sql.prepare("SELECT COUNT(*) AS n FROM retrieval_projection_v4_repair_leases").get()?.n).toBe(0);
