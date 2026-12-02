@@ -373,6 +373,7 @@ test("minimal Codex hook plan uses local commands without MCP, a daemon, or LLM 
   const plan = codexMinimalHooksPlan({
     home: "/tmp/orgbrain-home",
     workspace: "/tmp/example-repo",
+    cliPath: "/opt/orgbrain/local-memory.mjs",
     projectId: "example"
   });
 

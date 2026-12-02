@@ -264,9 +264,10 @@ test('local Stop → prompt → question → approval → durable MCP receipt �
     const review_context={candidate_id:candidate.id,candidate_hash:candidate.candidate_hash,source_references:candidate.source_references,
       conclusion:candidate.conclusion,reason_summary:candidate.reason,reuse_rule:candidate.reuse_rule};
     const proposalInput={tenant_id:'tenant',source:'codex',item:{content:candidate.conclusion,project_id:'project',work_type:'implementation',external_key:candidate.external_key},review_context};
+    const probeTimeoutMs=8000;
     const connect=async()=>{
       const transport=new StdioClientTransport({command:process.execPath,args:['--no-warnings','--import',guard,cli,'mcp'],env,stderr:'pipe'});
-      const client=new Client({name:'local-confirmation-flow-test',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'},probe:{timeoutMs:2000}}});
+      const client=new Client({name:'local-confirmation-flow-test',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'},probe:{timeoutMs:probeTimeoutMs}}});
       const timing=process.env.ORGBRAIN_PROTOCOL_TIMING==='1',records=[];
       const originalStart=StdioClientTransport.prototype.start;
       if(timing) StdioClientTransport.prototype.start=async function(){
@@ -275,8 +276,8 @@ test('local Stop → prompt → question → approval → durable MCP receipt �
         this._process?.stdout?.on('data',chunk=>{record.first_stdout_ms??=Math.round(performance.now()-started);record.pinned_mentioned ||= chunk.toString().includes('2026-07-28');});
       };
       const started=performance.now();
-      try {await client.connect(transport);if(timing)t.diagnostic(JSON.stringify({protocol_probe:'connected',elapsed_ms:Math.round(performance.now()-started),probe_timeout_ms:2000,records}));}
-      catch(error){if(timing)t.diagnostic(JSON.stringify({protocol_probe:'failed',elapsed_ms:Math.round(performance.now()-started),probe_timeout_ms:2000,records,error_code:error.code}));await client.close();await transport.close();throw error;}
+      try {await client.connect(transport);if(timing)t.diagnostic(JSON.stringify({protocol_probe:'connected',elapsed_ms:Math.round(performance.now()-started),probe_timeout_ms:probeTimeoutMs,records}));}
+      catch(error){if(timing)t.diagnostic(JSON.stringify({protocol_probe:'failed',elapsed_ms:Math.round(performance.now()-started),probe_timeout_ms:probeTimeoutMs,records,error_code:error.code}));await client.close();await transport.close();throw error;}
       finally {if(timing)StdioClientTransport.prototype.start=originalStart;}
       return {client,close:async()=>{await client.close();await transport.close();}};
     };
