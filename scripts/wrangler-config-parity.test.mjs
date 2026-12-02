@@ -77,3 +77,9 @@ test("provisioning includes every deployed producer, consumer and dead-letter qu
   }
   assert.deepEqual([...planned].sort(), [...configured].sort());
 });
+
+test("the tracked remote D1 template requires a private local database ID", async () => {
+  const remote = await readFile(new URL("../apps/api-gateway/wrangler.remote-d1.toml", import.meta.url), "utf8");
+  assert.deepEqual(quotedValues(remote, "database_id"), ["<OPEN_BRAIN_D1_ID>"]);
+  assert.match(remote, /^remote\s*=\s*true$/mu);
+});

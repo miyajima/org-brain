@@ -41,3 +41,4 @@ e2e-evidence/
 
 # Local production Wrangler overrides (never commit account/KV/DB IDs to public repo)
 apps/*/wrangler.production.local.toml
+apps/api-gateway/wrangler.remote-d1.local.toml

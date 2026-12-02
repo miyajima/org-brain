@@ -246,3 +246,19 @@ test('a plaintext owner in the active version blocks upload until Secret migrati
   blocked(result, /wrangler secret put ORGBRAIN_PRIVATE_WIKI_OWNER/i);
   assert.ok(!result.calls.some(call => call.args.slice(0, 2).join(' ') === 'versions upload'));
 });
+
+test('non-versioned Wrangler settings are refused before they can be patched during promotion or rollback', t => {
+  const f = fixture(t);
+  const source = readFileSync(f.config, 'utf8');
+  for (const setting of [
+    'logpush = false',
+    '["obser\\u0076ability"]\nenabled = false',
+    'tail_consumers = []',
+    'streaming_tail_consumers = []',
+  ]) {
+    writeFileSync(f.config, source + setting + '\n');
+    const result = f.run();
+    blocked(result, /non-versioned/i);
+    assert.equal(result.calls.length, 0);
+  }
+});

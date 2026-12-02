@@ -97,6 +97,12 @@ function readConfig(args) {
     .replace(/\\[ \t]*\r?\n\s*/gu, '')
     .replace(/\\(?:u00([0-7][0-9a-f])|U000000([0-7][0-9a-f]))/giu,
       (_, short, long) => String.fromCharCode(Number.parseInt(short ?? long, 16)));
+  // Wrangler patches these script settings after switching a version's traffic.
+  // They are outside version parity and would not be restored by version rollback.
+  const unversioned = /(?:^|[\[{.,])\s*["']?(?:logpush|observability|tail_consumers|streaming_tail_consumers)["']?\s*(?=[.=\]])/mu;
+  if (unversioned.test(decoded)) {
+    throw new SafeError('Non-versioned script settings are not supported by this deployment flow.');
+  }
   if (!args['allow-plaintext-owner'] && decoded.includes(owner)) {
     throw new SafeError('Possible plaintext owner binding in config. ' + ownerMigration);
   }

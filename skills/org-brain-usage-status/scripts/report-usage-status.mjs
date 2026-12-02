@@ -194,7 +194,7 @@ async function inspectProjectRepo(projectId, projectRoots) {
 
 async function runQuery(options, sql) {
   const config = options.location === "remote"
-    ? "wrangler.remote-d1.toml"
+    ? "wrangler.remote-d1.local.toml"
     : options.location === "local"
       ? "wrangler.local.toml"
       : "wrangler.toml";
