@@ -1,3 +1,7 @@
+# Development and repository builds use this checked-in configuration.
+# Production account, D1 database and OAUTH_KV namespace IDs belong in the ignored
+# wrangler.production.local.toml. Start from wrangler.production.example.toml
+# and use scripts/deploy-worker-safe.mjs to check parity before switching traffic.
 name = "open-brain-api-gateway"
 main = "src/index.ts"
 compatibility_date = "2026-03-03"
@@ -67,6 +71,7 @@ period = 60
 [[d1_databases]]
 binding = "OPEN_BRAIN_DB"
 database_name = "open-brain"
+# Development uses Wrangler local storage without a remote database ID.
 migrations_dir = "../../migrations"
 
 [[r2_buckets]]

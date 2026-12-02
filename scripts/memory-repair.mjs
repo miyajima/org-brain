@@ -320,7 +320,7 @@ async function createBackup(options) {
   const exportPath = resolve(options.outputDir, `${options.database}.${stamp}.export.sql`);
   await execFileAsync("pnpm", [
     "--dir", apiGatewayDir, "exec", "wrangler", "d1", "export", options.database,
-    "--remote", "--config", "wrangler.remote-d1.toml", "--no-schema",
+    "--remote", "--config", "wrangler.remote-d1.local.toml", "--no-schema",
     ...BACKUP_DATA_TABLES.flatMap((table) => ["--table", table]),
     "--output", exportPath,
     ...(options.env ? ["--env", options.env] : [])

@@ -14,7 +14,7 @@ const DUMP_DIR = resolve(process.env.ORGBRAIN_LOCAL_DUMP_DIR || join(ROOT, ".loc
 const LOCAL_STATE_DIR = resolve(process.env.ORGBRAIN_LOCAL_STATE_DIR || join(DUMP_DIR, "local-state"));
 const LOG_DIR = join(DUMP_DIR, "wrangler-logs");
 const LOCAL_CONFIG = "wrangler.local.toml";
-const REMOTE_CONFIG = "wrangler.remote-d1.toml";
+const REMOTE_CONFIG = "wrangler.remote-d1.local.toml";
 const LOCAL_SNAPSHOT_OWNER = process.env.ORGBRAIN_LOCAL_SNAPSHOT_OWNER?.trim() || "user:local-dev";
 
 // D1 export cannot include SQLite FTS5 virtual tables. These are the

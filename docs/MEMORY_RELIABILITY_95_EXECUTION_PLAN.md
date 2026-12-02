@@ -146,7 +146,7 @@ Difficulty: Low. Preferred route: the least expensive available Codex model
 that can reliably update scripts and focused tests.
 
 1. Fix `cf:usage:status` so it runs the API Gateway workspace Wrangler with
-   `wrangler.remote-d1.toml`; do not depend on a root-level binary.
+   `wrangler.remote-d1.local.toml` (copied from the tracked template and filled in locally); do not depend on a root-level binary.
 2. Resolve the telemetry-outbox expected-count defect by identifying whether
    two or three events are contractually correct. Update implementation or test
    from the contract, not by changing the assertion to the observed value.

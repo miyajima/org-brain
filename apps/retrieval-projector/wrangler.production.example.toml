@@ -1,0 +1,29 @@
+# Copy to the ignored wrangler.production.local.toml in this directory.
+# Replace the placeholders and reconcile settings with the active production Worker.
+# Optional [vars] settings: RETRIEVAL_V4_EXTRACTOR_MODEL and WORKERS_AI_EXTRACTION_MODEL.
+# If using Gemini, configure GEMINI_API_KEY as a Worker Secret (optional).
+
+name = "orgbrain-retrieval-projector"
+main = "src/index.ts"
+account_id = "<ACCOUNT_ID>"
+compatibility_date = "2026-03-03"
+compatibility_flags = ["nodejs_compat"]
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "OPEN_BRAIN_DB"
+database_name = "open-brain"
+database_id = "<OPEN_BRAIN_D1_ID>"
+
+[[vectorize]]
+binding = "MEMORY_VECTOR_INDEX_V3"
+index_name = "orgbrain-memory-units-v3-1024"
+
+[[queues.consumers]]
+queue = "orgbrain-retrieval-projection-v3"
+max_batch_size = 5
+max_batch_timeout = 5
+dead_letter_queue = "orgbrain-retrieval-projection-v3-dlq"
+max_retries = 5

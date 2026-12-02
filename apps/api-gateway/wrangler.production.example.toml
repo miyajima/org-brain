@@ -1,0 +1,111 @@
+# Copy to the ignored wrangler.production.local.toml in this directory.
+# Replace each placeholder and reconcile settings with the active production Worker.
+# Set ORGBRAIN_PRIVATE_WIKI_OWNER via wrangler secret put ORGBRAIN_PRIVATE_WIKI_OWNER
+# using the local production config. Never put this owner hash in [vars].
+# Use Worker Secrets for API_KEY, CONSOLE_API_KEY, API_TENANT_POLICY_JSON,
+# ACCESS_TEAM_DOMAIN, ACCESS_AUD, ACCESS_TENANT_POLICY_JSON, ACCESS_JWKS_JSON,
+# MCP_ACCESS_AUD, MCP_HOOK_ACCESS_AUD, MCP_TENANT_POLICY_JSON,
+# MCP_SERVICE_TOKENS_JSON, MCP_SERVICE_TOKENS_ADDITIONAL_JSON,
+# MCP_SERVICE_TOKENS_MACHINE_JSON, and applicable provider, email and ops secrets.
+# Preserve the names and types of existing production secrets.
+
+name = "open-brain-api-gateway"
+main = "src/index.ts"
+account_id = "<ACCOUNT_ID>"
+compatibility_date = "2026-03-03"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+
+[vars]
+ORGBRAIN_AMP_ENABLED = "true"
+ORGBRAIN_OAUTH_SECURITY_V2 = "false"
+# MCP OAuth rollout also requires an OAUTH_KV namespace binding, the
+# MCP_OAUTH_RESOURCE variable set to the canonical HTTPS /mcp URL, and
+# MCP_ACCESS_AUD / MCP_HOOK_ACCESS_AUD secrets for the separate user and hook
+# Access applications.
+HYBRID_V3_MODE = "off"
+# Verify v4 projection coverage before enabling production retrieval.
+HYBRID_V4_MODE = "on"
+HYBRID_V4_SHADOW_SAMPLE_RATE = "0.05"
+ORGBRAIN_MEMORY_CAPTURE_V2_MODE = "off"
+ORGBRAIN_UNCONFIRMED_DECISION_BLOCKING = "off"
+MEMORY_CLASSIFICATION_MODE = "observe"
+RETRIEVAL_GENERATION_ROUTING = "legacy"
+EVIDENCE_DISPOSITION_MODE = "on"
+MCP_AUTH_MODE = "dual"
+MCP_OAUTH_RESOURCE = "<API_GATEWAY_WORKER_URL>/mcp"
+KNOWLEDGE_RESOURCE_INGESTION_ENABLED = "false"
+DECISION_RESOURCE_LINKS_ENABLED = "false"
+RESOURCE_RELATION_EXTRACTION_ENABLED = "false"
+DOMAIN_PACKS_MODE = "catalog"
+DOMAIN_METRICS_MODE = "shadow"
+DOMAIN_WORKSPACES_MODE = "preview"
+KNOWLEDGE_PACK_ONBOARDING_MODE = "off"
+ORGANIZATION_DASHBOARD_MODE = "off"
+METRIC_IMPORT_MODE = "off"
+RETROSPECTIVE_MODE = "off"
+IMPROVEMENT_ACTIONS_MODE = "off"
+KNOWLEDGE_LOOP_PREVIEW_WRITE_TENANTS_JSON = "[]"
+DOMAIN_RECALL_MODE = "off"
+DOMAIN_RECALL_HOOK_MODE = "off"
+PORTABLE_ARCHIVE_MODE = "off"
+EMAIL_AUTH_ENABLED = "false"
+KNOWLEDGE_RESOURCE_CONNECTORS_JSON = "[]"
+RETENTION_SWEEP_MODE = "off"
+DECISION_CONSOLE_MODE = "off"
+LOADOUT_RESOLUTION_MODE = "off"
+ACCESS_POLICY_SHADOW_MODE = "on"
+VERIFIED_INGESTION_MODE = "off"
+VERIFIED_AUTO_PROMOTE = "off"
+SKILL_GENERATION_PROVIDERS_JSON = "[]"
+
+[ai]
+binding = "AI"
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "<OAUTH_KV_NAMESPACE_ID>"
+
+[[vectorize]]
+binding = "MEMORY_VECTOR_INDEX_V3"
+index_name = "orgbrain-memory-units-v3-1024"
+
+# Authenticated API rate limiting. Keep the namespace account-unique.
+[[ratelimits]]
+name = "API_RATE_LIMITER"
+namespace_id = "<API_RATE_LIMIT_NAMESPACE_ID>"
+[ratelimits.simple]
+limit = 1500
+period = 60
+
+[[d1_databases]]
+binding = "OPEN_BRAIN_DB"
+database_name = "open-brain"
+database_id = "<OPEN_BRAIN_D1_ID>"
+migrations_dir = "../../migrations"
+
+[[r2_buckets]]
+binding = "OPEN_BRAIN_BUCKET"
+bucket_name = "<OPEN_BRAIN_R2_BUCKET_NAME>"
+
+[[queues.producers]]
+binding = "ORG_BUS_OUT"
+queue = "org-bus"
+
+[[queues.producers]]
+binding = "RETRIEVAL_PROJECTION_QUEUE"
+queue = "orgbrain-retrieval-projection-v3"
+
+[[queues.producers]]
+binding = "METRIC_IMPORT_QUEUE"
+queue = "orgbrain-metric-import-v1"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OrgBrainMCP"]
+
+[[migrations]]
+tag = "v2"
+deleted_classes = ["OrgBrainMCP"]
+
+[triggers]
+crons = ["15 19 * * *"]

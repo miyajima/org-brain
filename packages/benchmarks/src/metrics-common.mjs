@@ -27,7 +27,7 @@ function wranglerInvocation(args) {
 
 function wranglerConfig(location) {
   return location === "remote"
-    ? "wrangler.remote-d1.toml"
+    ? "wrangler.remote-d1.local.toml"
     : location === "local"
       ? "wrangler.local.toml"
       : "wrangler.toml";
