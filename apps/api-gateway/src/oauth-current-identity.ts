@@ -24,3 +24,32 @@ export async function currentOAuthIdentity(env: Env, props: Pick<OAuthProps, 'id
     throw error; // Policy/storage failures must never authenticate or downgrade to legacy.
   }
 }
+
+export async function currentNativeOAuthIdentity(env: Env, props: OAuthProps, grant: { userId: string; grantId: string; clientId: string }) {
+  if (props.projectId) return null;
+  if (props.identity || props.securityV2 || env.ORGBRAIN_OAUTH_SECURITY_V2 === 'true') {
+    return currentOAuthIdentity(env, props);
+  }
+
+  // Native Access-backed grants issued before V2 only contain the verified
+  // tenant and principal. Require the identity binding to exist at the start
+  // of the issuance second recorded by the SDK.
+  const teamDomain = env.ACCESS_TEAM_DOMAIN?.trim();
+  if (!teamDomain || !env.OAUTH_KV) return null;
+  // unwrapToken exposes the access-token timestamp. Read the pinned SDK's
+  // exact grant record to keep the cutoff stable across token refreshes.
+  const storedGrant = await env.OAUTH_KV.get<{ clientId: string; createdAt: number }>(`grant:${grant.userId}:${grant.grantId}`, 'json');
+  if (!storedGrant || storedGrant.clientId !== grant.clientId) return null;
+  const grantCreatedAt = storedGrant.createdAt;
+  const issuedAtMs = grantCreatedAt * 1000;
+  if (!Number.isSafeInteger(grantCreatedAt) || !Number.isSafeInteger(issuedAtMs) || issuedAtMs <= 0) return null;
+  const { results } = await env.OPEN_BRAIN_DB.prepare(`
+    SELECT i.issuer, i.subject, CASE WHEN p.email_verified = 1 THEN p.email END AS email
+    FROM user_identities i JOIN user_profiles p
+      ON p.tenant_id = i.tenant_id AND p.principal = i.principal
+    WHERE i.tenant_id = ? AND i.principal = ? AND i.provider_type = 'oidc'
+      AND i.issuer = ? AND p.status = 'active' AND i.created_at <= ?
+    LIMIT 2
+  `).bind(props.tenantId, props.principal, `https://${teamDomain}`, issuedAtMs).all<NonNullable<OAuthProps['identity']>>();
+  return results.length === 1 ? currentOAuthIdentity(env, { ...props, identity: results[0] }) : null;
+}

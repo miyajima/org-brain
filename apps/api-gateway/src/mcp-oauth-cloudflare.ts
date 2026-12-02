@@ -6,6 +6,8 @@ import type { Env } from "./types";
 import { remoteClientIdentity } from "./remote-client-identity";
 import { OAuthDeviceSecurity } from './oauth-device-security';
 import { OAuthGrantLedger } from './oauth-grant-ledger';
+import { currentNativeOAuthIdentity } from './oauth-current-identity';
+import { handlePrivateWikiSnapshot } from './private-wiki-snapshot';
 export { shouldUseMcpOAuth } from "./mcp-oauth-routing";
 
 export type OAuthProps = {
@@ -132,7 +134,17 @@ export async function createCloudflareMcpOAuthProvider(env: Env, baseFetch: Base
           } catch { return new Response('OAuth security state unavailable', { status: 503 }); }
         }
         if (props.projectId && !await security.guardProject(request, effectiveProps)) return new Response('Forbidden project or tool', { status: 403 });
-        if (new URL(request.url).pathname === '/mcp/identity') return remoteClientIdentity(request, oauthEnv, effectiveProps);
+        const url = new URL(request.url);
+        if (url.pathname === '/mcp/identity') return remoteClientIdentity(request, oauthEnv, effectiveProps);
+        if (url.pathname.startsWith('/mcp/private-wiki/')) {
+          const allowedOwner = oauthEnv.ORGBRAIN_PRIVATE_WIKI_OWNER;
+          if (!allowedOwner || url.origin !== new URL(resource).origin || !await currentNativeOAuthIdentity(oauthEnv, effectiveProps, {
+            userId: token.userId, grantId: token.grantId, clientId: token.grant.clientId
+          })) {
+            return new Response('Forbidden', { status: 403 });
+          }
+          return handlePrivateWikiSnapshot(request, oauthEnv.OPEN_BRAIN_BUCKET, effectiveProps, allowedOwner);
+        }
         const tool = request.headers.get("Mcp-Name");
         const recordingClient = tool === "orgbrain_memories_propose" || tool === "orgbrain_memories_capture_rationale"
           ? registeredRecordingClient((await (oauthEnv as OAuthEnv).OAUTH_PROVIDER

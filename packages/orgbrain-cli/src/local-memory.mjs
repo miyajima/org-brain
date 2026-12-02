@@ -176,6 +176,7 @@ Input:
 
 Environment:
   ORGBRAIN_LOCAL_DB  SQLite path (default: ~/.org-brain/memory.sqlite)
+  ORGBRAIN_WIKI_SSH_TARGET  SSH host alias for the optional personal Wiki
   ORGBRAIN_ENABLE_CLOUD_MEMORY=true enables telemetry outbox and sync
   ORGBRAIN_API_URL and ORGBRAIN_API_KEY are required by telemetry sync
   ORGBRAIN_LOCAL_EMBEDDING_PROVIDER=qwen-ollama enables local dense embeddings

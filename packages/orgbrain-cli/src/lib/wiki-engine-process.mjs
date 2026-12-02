@@ -1,9 +1,12 @@
 import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 // Both storage requests and feature administration run wholly inside this
 // native process. This helper never owns the feature lock or writes config.
-export function requestEngine(binary, args, input) {
-  const payload = JSON.stringify(input); // Reject unserializable input before spawning.
+export function requestEngine(binary, args, input, { jsonLine = false, upload } = {}) {
+  const json = JSON.stringify(input); // Reject unserializable input before spawning.
+  const payload = jsonLine ? `${json}\n` : json;
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
       stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
@@ -20,6 +23,8 @@ export function requestEngine(binary, args, input) {
       "wiki_engine_timeout: inspect state before retrying a write",
     ), true), 120_000);
     child.once("error", error => fail(error));
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", data => {
       if (finished) return;
       stdout += data;
@@ -40,6 +45,14 @@ export function requestEngine(binary, args, input) {
       }
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(payload);
+    if (upload) {
+      async function* framedInput() {
+        yield payload;
+        yield* upload;
+      }
+      pipeline(Readable.from(framedInput()), child.stdin).catch(error => {
+        if (!["EPIPE", "ERR_STREAM_PREMATURE_CLOSE"].includes(error.code)) fail(error, true);
+      });
+    } else child.stdin.end(payload);
   });
 }

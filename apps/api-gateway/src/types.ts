@@ -13,6 +13,7 @@ type TaskEnvelope = Envelope<TaskCreatedPayload | TaskResultPayload>;
 export type Env = {
   OPEN_BRAIN_DB: D1Database;
   OPEN_BRAIN_BUCKET: R2Bucket;
+  ORGBRAIN_PRIVATE_WIKI_OWNER?: string;
   ORG_BUS_OUT: Queue<TaskEnvelope>;
   RETRIEVAL_PROJECTION_QUEUE?: Queue<RetrievalProjectionJob>;
   METRIC_IMPORT_QUEUE?: Queue<MetricImportJobV1>;

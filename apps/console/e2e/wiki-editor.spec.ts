@@ -19,7 +19,7 @@ test.beforeEach(async () => {
   const binary = resolve(`../../packages/orgbrain-cli/bin/${process.platform}-${process.arch}/orgbrain-wiki-engine${process.platform === 'win32' ? '.exe' : ''}`);
   oldEngine = process.env.ORGBRAIN_WIKI_ENGINE;
   process.env.ORGBRAIN_WIKI_ENGINE = binary;
-  const service = new WikiService({ config: join(home, 'features.json'), root: join(home, 'wiki'), binary });
+  const service = new WikiService({ config: join(home, 'features.json'), root: join(home, 'wiki'), binary, sshTarget: '' });
   const handler = createWikiHttpHandler(service, { assets: resolve('../../packages/orgbrain-cli/assets/wiki') });
   server = createServer(async (req, res) => { if (!(await handler(req, res))) { res.writeHead(404); res.end(); } });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));

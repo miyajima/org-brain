@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { memoryD1Fixture } from './fixtures/memory-d1';
 import { createCloudflareMcpOAuthProvider } from '../src/mcp-oauth-cloudflare';
 import { DEVICE_GRANT } from '../src/oauth-security-utils';
+import { sha256 } from '@org-brain/shared';
 import type { Env } from '../src/types';
 
 class FixtureKV {
@@ -94,11 +95,49 @@ async function fixture() {
   return { sql, env, provider, fetch, register, begin, consent, approve, poll, issue, identity, refresh, principal, browserHeaders, nativeAuthorization, advance: (ms: number) => { now += ms; } };
 }
 describe('opt-in device authorization and strict refresh security', () => {
+  it('serves the private Wiki to an active owner using existing native OAuth grants', async () => {
+    const f = await fixture();
+    try {
+      f.env.ORGBRAIN_OAUTH_SECURITY_V2 = 'false';
+      const owner = await sha256(JSON.stringify(['fixture', f.principal]));
+      f.env.ORGBRAIN_PRIVATE_WIKI_OWNER = owner;
+      const get = vi.fn(async () => ({ body: JSON.stringify({ version: 1, chunks: [] }), httpEtag: '"fixture"' }));
+      f.env.OPEN_BRAIN_BUCKET = { get } as unknown as R2Bucket;
+      const authorization = await f.nativeAuthorization();
+      const issued = await authorization.exchange();
+      expect(issued.status).toBe(200);
+      const tokens = await issued.json<{ access_token: string }>();
+      const manifest = () => f.fetch('/mcp/private-wiki/manifest', { headers: { authorization: `Bearer ${tokens.access_token}` } });
+      expect((await manifest()).status).toBe(200);
+      expect(get).toHaveBeenCalledExactlyOnceWith(`private-wiki/v1/${owner}/manifest`);
+      f.env.ORGBRAIN_PRIVATE_WIKI_OWNER = '0'.repeat(64);
+      expect((await manifest()).status).toBe(403);
+      f.env.ORGBRAIN_PRIVATE_WIKI_OWNER = owner;
+      const originalPolicy = f.env.ACCESS_TENANT_POLICY_JSON;
+      f.env.ACCESS_TENANT_POLICY_JSON = JSON.stringify({ default_tenants: ['other'], default_role: 'reader' });
+      expect((await manifest()).status).toBe(403);
+      f.env.ACCESS_TENANT_POLICY_JSON = originalPolicy;
+      f.sql.prepare("UPDATE user_profiles SET status='suspended' WHERE tenant_id=? AND principal=?").run('fixture', f.principal);
+      expect((await manifest()).status).toBe(403);
+      f.sql.prepare("UPDATE user_profiles SET status='active' WHERE tenant_id=? AND principal=?").run('fixture', f.principal);
+      f.advance(1000);
+      const former = f.sql.prepare("DELETE FROM user_identities WHERE id='fixture-id' RETURNING issuer").get()!;
+      f.sql.prepare(`INSERT INTO user_identities(id,tenant_id,principal,provider_type,issuer,subject,created_at,updated_at)
+        VALUES('replacement-id','fixture',?,'oidc',?,'replacement-subject',?,?)`)
+        .run(f.principal, former.issuer, Date.now(), Date.now());
+      expect((await manifest()).status).toBe(403);
+      expect(get).toHaveBeenCalledOnce();
+    } finally { f.sql.close(); }
+  });
+
   it('bounds project index tools to the approved tenant and project without granting share', async () => {
     const f = await fixture();
     try {
       f.env.ORGBRAIN_AMP_ENABLED = 'true';
+      f.env.ORGBRAIN_PRIVATE_WIKI_OWNER = await sha256(JSON.stringify(['fixture', f.principal]));
       const { tokens, id: clientId } = await f.issue();
+      const wiki = await f.fetch('/mcp/private-wiki/manifest', { headers: { authorization: `Bearer ${tokens.access_token}` } });
+      expect(wiki.status).toBe(403);
       const { modernMcpHeaders, modernMcpRequest } = await import(new URL('../../../packages/orgbrain-cli/src/lib/mcp-modern-request.mjs', import.meta.url).href);
       const call = (name: string, args: any) => f.fetch('/mcp', { method: 'POST',
         headers: { ...modernMcpHeaders('tools/call', name), authorization: `Bearer ${tokens.access_token}` },

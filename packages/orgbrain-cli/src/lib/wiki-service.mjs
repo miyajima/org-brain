@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { countContextTokens } from "./compact-memory-context.mjs";
 import { OllamaEmbeddingProvider } from "./local-dense-embedding.mjs";
+import { requestRemoteWiki, wikiSshTarget } from "./wiki-remote.mjs";
 
 export const DEFAULT_FEATURES_FILE = join(
   homedir(),
@@ -131,12 +132,14 @@ export class WikiService {
       options.root || process.env.ORGBRAIN_WIKI_ROOT || DEFAULT_WIKI_ROOT,
     );
     this.binary = options.binary;
+    this.sshTarget = wikiSshTarget(options.sshTarget ?? process.env.ORGBRAIN_WIKI_SSH_TARGET);
   }
   async request(input, epoch = null) {
     const status = await wikiStatus(this.config);
     if (!status.enabled) throw new Error("feature_disabled");
     if (epoch !== null && epoch !== status.epoch)
       throw new Error("wiki_operation_cancelled");
+    if (this.sshTarget) return requestRemoteWiki(this.sshTarget, input);
     return requestEngine(
       this.binary || engineBinary(),
       [this.root, this.config, String(epoch ?? status.epoch)],

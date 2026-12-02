@@ -30,6 +30,100 @@ The server's Wiki root follows its memory DB directory unless overridden.
 `ORGBRAIN_FEATURES_FILE`, `ORGBRAIN_WIKI_ROOT`, `ORGBRAIN_WIKI_ENGINE` select
 explicit alternate installations. They do not discover or modify a legacy Vault.
 
+## Snapshots on OrgBrain Cloud
+
+The OrgBrain Cloud gateway can store a complete private Wiki backup in its R2
+bucket. It uses the authenticated tenant and account to identify the snapshot.
+The gateway operator enables the account through `ORGBRAIN_PRIVATE_WIKI_OWNER`.
+This is the SHA-256 of the UTF-8 JSON array `[tenantId, principal]`.
+
+Use the same OrgBrain identity on both devices. Configure the CLI's independent
+[remote OAuth profile](ORG_BRAIN_REMOTE_CLIENT.md) with a native browser login.
+Then upload a native backup from the old device and pull it from the new one.
+
+```sh
+orgbrain wiki cloud status
+orgbrain wiki cloud push --from /absolute/existing-wiki-backup
+orgbrain wiki cloud pull --output /absolute/new-backup-directory
+orgbrain feature llm-wiki enable
+orgbrain wiki init
+orgbrain wiki restore-backup --from /absolute/new-backup-directory
+```
+
+Use the last three commands against the intended destination Wiki. Restore
+replaces the contents of that destination. Updates to the cloud snapshot are
+explicit. After editing on a device, create a new backup and pass the checkout's
+ETag from `cloud pull` to `cloud push --if-match '<ETag>'`. Concurrent uploads
+based on an older snapshot are rejected. On later devices, pull the current
+snapshot before opening or editing it locally.
+
+## Remote Storage Over SSH
+
+Set `ORGBRAIN_WIKI_SSH_TARGET` to an SSH host alias on each client. The Wiki
+engine runs on that host, and its SQLite database and original files are the
+authoritative copy. The CLI, local MCP server and local Web UI all use this
+setting. A new device can open and edit the same Wiki without a local copy of
+its database. If SSH fails, the operation returns an error.
+
+Use a private account on a host with persistent storage. Install the same
+OrgBrain version on the host and clients, including each platform's native
+engine. Make `orgbrain` available in the account's non-interactive SSH PATH.
+On Unix, use an owner-only Wiki directory (`0700`). For an existing directory,
+check the permissions on the host before enabling access from clients.
+Configure the alias with key authentication and verify the host key in
+`known_hosts`. The connection uses SSH in batch mode with strict host key
+checking. Put `ORGBRAIN_WIKI_SSH_TARGET` in the environment of each Wiki
+consumer, including the process that launches MCP and the Web UI. This setting
+applies to the personal Wiki. OrgBrain's Cloud MCP is a separate service.
+
+### Move an existing Wiki
+
+1. Pause Wiki edits on the old device while taking the final backup and moving
+   it. On the old device, make a consistent backup in a private directory.
+
+   ```sh
+   umask 077
+   work=$(mktemp -d)
+   work=$(cd "$work" && pwd -P)
+   env -u ORGBRAIN_WIKI_SSH_TARGET orgbrain wiki backup --output "$work/wiki-backup"
+   ```
+
+2. Copy the backup directory to the private account. Run the restore on the
+   host against a newly initialized Wiki. Restore replaces the selected Wiki,
+   so take a backup first if the destination already has data.
+
+   ```sh
+   incoming=$(ssh personal-wiki 'umask 077 && incoming=$(mktemp -d "$HOME/.orgbrain-wiki-incoming.XXXXXXXX") && cd "$incoming" && pwd -P')
+   scp -r "$work/wiki-backup" "personal-wiki:$incoming/"
+   ssh personal-wiki "umask 077 && unset ORGBRAIN_WIKI_SSH_TARGET && orgbrain feature llm-wiki enable && orgbrain wiki init && orgbrain wiki restore-backup --from '$incoming/wiki-backup' && orgbrain wiki diagnose"
+   ```
+
+   The backup includes pages and revision history, drafts, citations, source
+   versions and the original bytes they reference. Restore validates the
+   database and source hashes before replacing the destination. Keep the old
+   copy until a known page and a cited original have been checked from the new
+   device.
+
+3. On the new device, enable the Wiki and point clients at the same host.
+
+   ```sh
+   orgbrain feature llm-wiki enable
+   export ORGBRAIN_WIKI_SSH_TARGET=personal-wiki
+   orgbrain wiki status
+   orgbrain wiki pages --limit 5
+   ```
+
+   `wiki status` reports the configured host. A successful read confirms the
+   connection. Start the MCP or Web UI process with the same environment.
+   Unsetting it on a client selects that device's local Wiki, including any
+   older copy kept there for recovery.
+
+Use the host directly for `backup`, `restore-backup`, `export`, `migrate` and
+`ingest-folder`, which work with paths on the machine running them. To import
+an entire folder from a client, copy the folder to the host before running the
+folder import there. Single-file `ingest` and `capture` can upload client files
+through the SSH connection.
+
 ### Troubleshoot `wiki_engine_unavailable`
 
 Check the CLI path used by the failing MCP server, as well as the separate

@@ -20,6 +20,40 @@ export async function runWikiCli(command, action, rest, args, readStdin) {
       throw new Error("invalid_feature_action");
     return setWikiFeature(config, op === "enable");
   }
+  if (action === "cloud") {
+    const [operation] = rest;
+    const extra = { status: [], push: ["--from", "--if-match"], pull: ["--output"] };
+    if (rest.length !== 1 || !Object.hasOwn(extra, operation) || args.ambiguousOptions()) throw new Error("wiki_cloud_invalid_options");
+    const allowed = new Set(["--remote-directory", "--profile", "--json", ...extra[operation]]);
+    if (args.names().some(name => !allowed.has(name))) throw new Error("wiki_cloud_invalid_options");
+    const path = operation === "push" ? args.get("--from") : args.get("--output");
+    if (operation !== "status" && !path) throw new Error("wiki_cloud_path_required");
+    const { OrgBrainRemoteClient } = await import("../remote-oauth-client.mjs");
+    const { RemotePrivateStore } = await import("./remote-private-store.mjs");
+    const { cloudWikiStatus, publishWikiSnapshot, downloadWikiSnapshot } = await import("./wiki-cloud-snapshot.mjs");
+    const store = new RemotePrivateStore({ directory: args.get("--remote-directory"), profile: args.get("--profile") });
+    const client = new OrgBrainRemoteClient({ store });
+    return client.authenticated(pinnedProfile => {
+      let profile = pinnedProfile;
+      const send = async (name, options) => {
+        if (profile.expires_at <= Date.now() + 30_000) profile = await client.refreshLocked(profile);
+        return fetch(`${profile.resource}/private-wiki/${name}`, {
+          ...options, headers: { ...options?.headers, authorization: `Bearer ${profile.access_token}` },
+          redirect: "error", signal: AbortSignal.timeout(120_000),
+        });
+      };
+      if (operation === "push") return publishWikiSnapshot(send, resolve(path), args.get("--if-match"));
+      if (operation === "pull") return downloadWikiSnapshot(send, resolve(path));
+      return cloudWikiStatus(send).then(({ exists, etag, chunks }) => ({ exists, etag, chunks: chunks?.length }));
+    });
+  }
+  if (action === "remote-stdio") {
+    if (process.platform !== "win32") process.umask(0o077);
+    const status = await wikiStatus(config);
+    if (!status.enabled) throw new Error("feature_disabled");
+    const { serveRemoteWiki } = await import("./wiki-remote.mjs");
+    return serveRemoteWiki(new WikiService({ config, root: args.get("--wiki-root"), sshTarget: "" }), process.stdin, status.epoch);
+  }
   const wiki = new WikiService({ config, root: args.get("--wiki-root") });
   if (action === "install-skill") {
     if (!(await wikiStatus(config)).enabled)
@@ -37,7 +71,10 @@ export async function runWikiCli(command, action, rest, args, readStdin) {
     return wikiMaintenanceContext(wiki, raw.trim() ? JSON.parse(raw) : {});
   }
   if (action === "reindex-embeddings") return wiki.reindexEmbeddings();
-  if (action === "status") return wikiStatus(config);
+  if (action === "status") {
+    const status = await wikiStatus(config);
+    return wiki.sshTarget ? { ...status, storage: { mode: "ssh", target: wiki.sshTarget } } : status;
+  }
   if (["amp-search", "amp-read", "amp-validate", "amp-schema", "amp-save"].includes(action)) {
     const allowed = new Set(["--features", "--wiki-root", "--json", ...(action === "amp-schema" ? [] : ["--project-id", "--path", "--token-budget"]),
       ...(["amp-search", "amp-read"].includes(action) ? ["--path-prefix", "--facts-json", "--mode"] : []),
