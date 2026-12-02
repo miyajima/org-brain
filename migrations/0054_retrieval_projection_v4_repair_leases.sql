@@ -17,6 +17,5 @@ CREATE TABLE retrieval_projection_v4_vector_recovery (
   memory_id TEXT NOT NULL,
   operation_id TEXT NOT NULL,
   unit_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('restore_current', 'remove_orphans')),
   PRIMARY KEY (tenant_id, memory_id, operation_id, unit_id)
 );

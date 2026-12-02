@@ -863,15 +863,12 @@ async function claimV4Repair(env: Env, tenantId: string, memoryId: string) {
   };
 }
 
-type V4VectorRecoveryKind = "restore_current" | "remove_orphans";
-
 async function reconcileV4RepairVectors(
   env: Env,
   index: CloudflareVectorRetrievalIndexV3,
   tenantId: string,
   memoryId: string,
   ids: string[],
-  kind: V4VectorRecoveryKind,
   beforeWrite?: () => Promise<void>
 ) {
   // A remote operation may finish after a takeover. Reconcile only its
@@ -882,12 +879,9 @@ async function reconcileV4RepairVectors(
      WHERE tenant_id = ? AND memory_id = ? AND id IN (SELECT value FROM json_each(?))`
   ).bind(tenantId, memoryId, JSON.stringify(ids)).all<Omit<RetrievalIndexDocument, "entities">>();
   let current = (await readCurrent()).results;
-  if (kind === "restore_current") {
-    await index.upsert(current.map((row) => ({ ...row, entities: [] })), beforeWrite);
-  } else {
-    const liveIds = new Set(current.map(({ id }) => id));
-    await index.remove(tenantId, ids.filter((id) => !liveIds.has(id)), beforeWrite);
-  }
+  const liveIds = new Set(current.map(({ id }) => id));
+  await index.remove(tenantId, ids.filter((id) => !liveIds.has(id)), beforeWrite);
+  await index.upsert(current.map((row) => ({ ...row, entities: [] })), beforeWrite);
   // A subsequent repair can publish while compensation is in flight.
   // Apply only membership changes until the touched IDs match D1 again.
   while (true) {
@@ -903,10 +897,33 @@ async function reconcileV4RepairVectors(
   }
 }
 
-function clearV4VectorRecovery(env: Env, tenantId: string, memoryId: string, operationId: string) {
-  return env.OPEN_BRAIN_DB.prepare(
-    "DELETE FROM retrieval_projection_v4_vector_recovery WHERE tenant_id = ? AND memory_id = ? AND operation_id = ?"
-  ).bind(tenantId, memoryId, operationId);
+async function runV4VectorRecovery(
+  env: Env,
+  index: CloudflareVectorRetrievalIndexV3,
+  tenantId: string,
+  memoryId: string,
+  operationId: string,
+  ids: string[],
+  lease?: Awaited<ReturnType<typeof claimV4Repair>>
+) {
+  const persist = () => env.OPEN_BRAIN_DB.prepare(
+    `INSERT OR IGNORE INTO retrieval_projection_v4_vector_recovery(tenant_id, memory_id, operation_id, unit_id)
+     SELECT ?, ?, ?, value FROM json_each(?)`
+  ).bind(tenantId, memoryId, operationId, JSON.stringify(ids)).run();
+  await persist();
+  try {
+    await reconcileV4RepairVectors(env, index, tenantId, memoryId, ids, lease?.refresh);
+    const clear = env.OPEN_BRAIN_DB.prepare(
+      "DELETE FROM retrieval_projection_v4_vector_recovery WHERE tenant_id = ? AND memory_id = ? AND operation_id = ?"
+    ).bind(tenantId, memoryId, operationId);
+    if (lease) await lease.write([clear]);
+    else await clear.run();
+  } catch (error) {
+    // A newer repair can complete the same recovery while this request
+    // still has a remote mutation in flight. Requeue on any failure.
+    await persist();
+    throw error;
+  }
 }
 
 async function mutateV4RepairVectors(
@@ -930,16 +947,7 @@ async function mutateV4RepairVectors(
     await lease.refresh();
   } catch (error) {
     if (submitted.size > 0) {
-      const operationId = crypto.randomUUID();
-      const kind = "staleIds" in mutation ? "restore_current" : "remove_orphans";
-      const ids = [...submitted];
-      // Keep the work replayable even when all current D1 units are ready.
-      await env.OPEN_BRAIN_DB.prepare(
-        `INSERT INTO retrieval_projection_v4_vector_recovery(tenant_id, memory_id, operation_id, kind, unit_id)
-         SELECT ?, ?, ?, ?, value FROM json_each(?)`
-      ).bind(tenantId, memoryId, operationId, kind, JSON.stringify(ids)).run();
-      await reconcileV4RepairVectors(env, index, tenantId, memoryId, ids, kind);
-      await clearV4VectorRecovery(env, tenantId, memoryId, operationId).run();
+      await runV4VectorRecovery(env, index, tenantId, memoryId, crypto.randomUUID(), [...submitted]);
     }
     throw error;
   }
@@ -953,15 +961,14 @@ async function resumeV4VectorRecovery(
   memoryId: string
 ) {
   const pending = await env.OPEN_BRAIN_DB.prepare(
-    `SELECT operation_id, kind, json_group_array(unit_id) AS unit_ids
+    `SELECT operation_id, json_group_array(unit_id) AS unit_ids
      FROM retrieval_projection_v4_vector_recovery WHERE tenant_id = ? AND memory_id = ?
-     GROUP BY operation_id, kind ORDER BY operation_id`
-  ).bind(tenantId, memoryId).all<{ operation_id: string; kind: V4VectorRecoveryKind; unit_ids: string }>();
+     GROUP BY operation_id ORDER BY operation_id`
+  ).bind(tenantId, memoryId).all<{ operation_id: string; unit_ids: string }>();
   if (pending.results.length === 0) return;
   if (!index) throw new HttpError(503, "retrieval_vector_index_unavailable", "Vectorize is required to resume this repair");
   for (const operation of pending.results) {
-    await reconcileV4RepairVectors(env, index, tenantId, memoryId, JSON.parse(operation.unit_ids), operation.kind, lease.refresh);
-    await lease.write([clearV4VectorRecovery(env, tenantId, memoryId, operation.operation_id)]);
+    await runV4VectorRecovery(env, index, tenantId, memoryId, operation.operation_id, JSON.parse(operation.unit_ids), lease);
   }
 }
 
