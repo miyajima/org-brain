@@ -13,9 +13,16 @@ export function countAmpTokens(value) {
 const text = z.string().trim().min(1);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const id = text.max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
-const path = text.max(512).regex(/^(?!\/)(?!.*(?:^|\/)\.{1,2}(?:\/|$))(?!.*\\).*\.md$/);
+// Keep the exclusions in both Zod validation and the JSON Schema exposed to MCP clients.
+const disallowedPath = /^\/|(^|\/)\.{1,2}(\/|$)|\\/;
+const path = text.max(512).regex(/^.*\.md$/)
+  .refine(value => !disallowedPath.test(value))
+  .meta({ not: { pattern: disallowedPath.source } });
 const scalar = z.union([z.string().max(256), z.number().finite(), z.boolean()]);
-const key = text.max(80).regex(/^(?!__proto__$|constructor$|prototype$)[A-Za-z][A-Za-z0-9_.-]*$/);
+const reservedKeys = ['__proto__', 'constructor', 'prototype'];
+const key = text.max(80).regex(/^[A-Za-z][A-Za-z0-9_.-]*$/)
+  .refine(value => !reservedKeys.includes(value))
+  .meta({ not: { enum: reservedKeys } });
 const condition = z.strictObject({ key, equals: scalar });
 const conditions = z.array(condition).max(12);
 const aliases = z.array(text.max(120)).max(12);
