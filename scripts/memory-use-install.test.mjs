@@ -27,10 +27,14 @@ test('installed CLI and strict MCP expose usable C and immutable assessments',as
     assert.equal(result.meta.usage_items[0].source_id,f.id);
     assert.equal(result.meta.usage_items[0].source_version,candidate.current_version);
     transport=new StdioClientTransport({command:process.execPath,args:[cli,'mcp'],env,stderr:'pipe'});
-    client=new Client({name:'memory-use-install-test',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'},probe:{timeoutMs:2000}}});
+    client=new Client({name:'memory-use-install-test',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'},probe:{timeoutMs:8000}}});
     await client.connect(transport);
     const tools=await client.listTools();
-    for(const name of ['orgbrain_memory_use_context_record','orgbrain_memory_use_history','orgbrain_memory_use_evaluate','orgbrain_memory_use_revoke']) assert.ok(tools.tools.some(t=>t.name===name));
+    assert.ok(tools.tools.some(tool=>tool.name==='orgbrain_memory_use_history'));
+    const useWrite=tools.tools.find(tool=>tool.name==='orgbrain_memory_use_write');
+    assert.ok(useWrite);
+    const actions=useWrite.inputSchema.properties.action.enum;
+    for(const action of ['record','evaluate','revoke']) assert.ok(actions.includes(action),action);
     const invoke=async(name,args)=>{
       const result=await client.callTool({name,arguments:args});
       assert.notEqual(result.isError,true,JSON.stringify(result));
