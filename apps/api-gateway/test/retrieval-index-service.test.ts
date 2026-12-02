@@ -16,7 +16,8 @@ describe("targeted v4 repair over the operations API", () => {
     "none", "d1", "vectorize", "overlap", "expired lease", "expires during embedding",
     "expires during upsert", "expires during delete", "expires during D1 commit",
     "expires during delete recovery failure", "expires during upsert recovery failure",
-    "expires during delete and projection changes during recovery failure"
+    "expires during delete and projection changes during recovery failure",
+    "expires during delete and a delayed recovery clear"
   ])(
     "repairs only eligible memories and preserves the checkpoint (transient failure: %s)", async (failure) => {
     const { env, sql } = memoryD1Fixture();
@@ -27,11 +28,16 @@ describe("targeted v4 repair over the operations API", () => {
     const expiresDuringUpsert = failure.startsWith("expires during upsert");
     const recoveryFails = failure.endsWith("recovery failure");
     const projectionChangesDuringRecovery = failure.includes("projection changes");
+    const delayedRecoveryClear = failure.includes("delayed recovery clear");
     let failReconciliation = false;
     let releaseRestore!: () => void;
     let recordRestoreStarted!: () => void;
     const restoredLater = new Promise<void>((resolve) => { releaseRestore = resolve; });
     const restoreStarted = new Promise<void>((resolve) => { recordRestoreStarted = resolve; });
+    let releaseClear!: () => void;
+    let recordClearStarted!: () => void;
+    const clearLater = new Promise<void>((resolve) => { releaseClear = resolve; });
+    const clearStarted = new Promise<void>((resolve) => { recordClearStarted = resolve; });
     const unchangedText = "Rollback requires a checksum.";
     const previousUnitId = `rv4_${(await sha256(["a-unprojected", "atomic", "0", unchangedText].join("\0"))).slice(0, 27)}`;
     let fail = failure === "d1" || failure === "vectorize";
@@ -50,7 +56,7 @@ describe("targeted v4 repair over the operations API", () => {
       }
       attempts += 1;
       const keepPrevious = expiresDuringDelete
-        ? attempts === 2 || (attempts !== 1 && !projectionChangesDuringRecovery)
+        ? attempts === 2 || (attempts !== 1 && !projectionChangesDuringRecovery && !delayedRecoveryClear)
         : attempts === 1;
       return { response: { synopsis: "A checksum is required.", units: [{
         text: keepPrevious ? unchangedText : "Check the checksum before rollback.", unit_type: "atomic"
@@ -63,7 +69,7 @@ describe("targeted v4 repair over the operations API", () => {
         vectorizeStarted();
         await blocked;
       }
-      if (projectionChangesDuringRecovery && vectorWrites === 2) {
+      if ((projectionChangesDuringRecovery && vectorWrites === 2) || (delayedRecoveryClear && vectorWrites === 3)) {
         recordRestoreStarted();
         await restoredLater;
       }
@@ -92,6 +98,21 @@ describe("targeted v4 repair over the operations API", () => {
     });
     const batchStatements = env.OPEN_BRAIN_DB.batch.bind(env.OPEN_BRAIN_DB);
     const database = env.OPEN_BRAIN_DB;
+    if (delayedRecoveryClear) {
+      const prepare = database.prepare.bind(database);
+      database.prepare = (query) => {
+        const statement = prepare(query);
+        if (query.startsWith("DELETE FROM retrieval_projection_v4_vector_recovery")) {
+          const run = statement.run.bind(statement);
+          Object.assign(statement, { run: async () => {
+            recordClearStarted();
+            await clearLater;
+            return run();
+          } });
+        }
+        return statement;
+      };
+    }
     let projectionBatches = 0;
     database.batch = async (statements) => {
       if ((statements as Array<{ _query?: string }>).some(({ _query }) => _query?.includes("INSERT INTO memory_retrieval_units_v4("))) {
@@ -178,17 +199,34 @@ describe("targeted v4 repair over the operations API", () => {
             expect(replacement.status).toBe(200);
             expect(sql.prepare("SELECT id FROM memory_retrieval_units_v4 WHERE id = ?").get(previousUnitId)).toBeUndefined();
           }
+          if (delayedRecoveryClear) {
+            unblockVectorize();
+            await clearStarted;
+            const replay = http(endpoint, { ...body, cursor: "", limit: 1 });
+            await restoreStarted;
+            const replayLease = sql.prepare("SELECT lease_expires_at FROM retrieval_projection_v4_repair_leases WHERE memory_id = 'a-unprojected'").get();
+            timeShift = replayLease.lease_expires_at - now() + 1;
+            sql.exec("UPDATE memory_retrieval_units_v4 SET extraction_state = 'degraded' WHERE memory_id = 'a-unprojected'");
+            const replacement = await http(endpoint, { ...body, cursor: "", limit: 1 });
+            expect(replacement.status).toBe(200);
+            expect(sql.prepare("SELECT id FROM memory_retrieval_units_v4 WHERE id = ?").get(previousUnitId)).toBeUndefined();
+            releaseRestore();
+            expect((await replay).status).toBe(409);
+            expect(sql.prepare("SELECT COUNT(*) AS n FROM retrieval_projection_v4_vector_recovery WHERE memory_id = 'a-unprojected'").get()?.n)
+              .toBeGreaterThan(0);
+          }
           failReconciliation = recoveryFails;
         } finally {
           unblockVectorize();
           releaseRestore();
+          releaseClear();
           const expired = await firstRequest;
           expect(expired.status).toBe(recoveryFails ? 500 : 409);
           if (!recoveryFails) {
             expect(await expired.json()).toMatchObject({ error: { code: "retrieval_repair_lease_expired" } });
           }
         }
-        if (recoveryFails) {
+        if (recoveryFails || delayedRecoveryClear) {
           expect(sql.prepare("SELECT COUNT(*) AS n FROM memory_retrieval_units_v4 WHERE memory_id = 'a-unprojected' AND extraction_state != 'ready'").get()?.n)
             .toBe(0);
           expect(sql.prepare("SELECT COUNT(*) AS n FROM retrieval_projection_v4_vector_recovery WHERE memory_id = 'a-unprojected'").get()?.n)

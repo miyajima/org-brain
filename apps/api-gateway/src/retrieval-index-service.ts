@@ -906,22 +906,22 @@ async function runV4VectorRecovery(
   ids: string[],
   lease?: Awaited<ReturnType<typeof claimV4Repair>>
 ) {
-  const persist = () => env.OPEN_BRAIN_DB.prepare(
+  const record = (id: string) => env.OPEN_BRAIN_DB.prepare(
     `INSERT OR IGNORE INTO retrieval_projection_v4_vector_recovery(tenant_id, memory_id, operation_id, unit_id)
      SELECT ?, ?, ?, value FROM json_each(?)`
-  ).bind(tenantId, memoryId, operationId, JSON.stringify(ids)).run();
-  await persist();
+  ).bind(tenantId, memoryId, id, JSON.stringify(ids));
+  const clear = env.OPEN_BRAIN_DB.prepare(
+    "DELETE FROM retrieval_projection_v4_vector_recovery WHERE tenant_id = ? AND memory_id = ? AND operation_id = ?"
+  ).bind(tenantId, memoryId, operationId);
+  await record(operationId).run();
   try {
     await reconcileV4RepairVectors(env, index, tenantId, memoryId, ids, lease?.refresh);
-    const clear = env.OPEN_BRAIN_DB.prepare(
-      "DELETE FROM retrieval_projection_v4_vector_recovery WHERE tenant_id = ? AND memory_id = ? AND operation_id = ?"
-    ).bind(tenantId, memoryId, operationId);
     if (lease) await lease.write([clear]);
     else await clear.run();
   } catch (error) {
-    // A newer repair can complete the same recovery while this request
-    // still has a remote mutation in flight. Requeue on any failure.
-    await persist();
+    // Completion of the old operation can still be in flight. Rotate the
+    // identifier so that its delayed clear cannot remove this retry.
+    await env.OPEN_BRAIN_DB.batch([record(crypto.randomUUID()), clear]);
     throw error;
   }
 }
