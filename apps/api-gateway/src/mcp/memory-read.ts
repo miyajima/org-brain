@@ -87,7 +87,17 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
         task_id: z.string().max(128).nullable().optional(),
         task_context: z.object({project_id:z.string().min(1).max(128),task_key:z.string().min(1).max(128),subject_query:z.string().min(1).max(500)}).strict().optional(),
         use_snapshot_id: z.string().max(128).optional(),
-        use_context: z.object({task:z.string().max(600).optional(),target:z.string().max(600).optional(),constraints:z.string().max(600).optional(),conditions:z.string().max(600).optional()}).optional(),
+        // Keep the public tool definition compact while retaining validation for each field.
+        use_context: z.object({
+          task: z.string().max(600).optional(),
+          target: z.string().max(600).optional(),
+          constraints: z.string().max(600).optional(),
+          conditions: z.string().max(600).optional()
+        }).optional().meta({
+          description: "Optional strings (max 600): task, target, constraints, conditions.",
+          properties: {},
+          additionalProperties: true
+        }),
         trace_id: z.string().max(128).nullable().optional(),
         external_run_id: z.string().max(256).nullable().optional(),
         token_budget: z.number().int().min(512).max(16000).optional()

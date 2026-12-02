@@ -3865,26 +3865,10 @@
             "maxLength": 128
           },
           "use_context": {
-            "type": "object",
-            "properties": {
-              "task": {
-                "type": "string",
-                "maxLength": 600
-              },
-              "target": {
-                "type": "string",
-                "maxLength": 600
-              },
-              "constraints": {
-                "type": "string",
-                "maxLength": 600
-              },
-              "conditions": {
-                "type": "string",
-                "maxLength": 600
-              }
-            },
-            "additionalProperties": false
+            "description": "Optional strings (max 600): task, target, constraints, conditions.",
+            "properties": {},
+            "additionalProperties": true,
+            "type": "object"
           },
           "trace_id": {
             "anyOf": [

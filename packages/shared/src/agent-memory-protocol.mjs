@@ -93,10 +93,22 @@ const validateSchema = z.strictObject({ ...inputCommon, path: path.optional(), p
 const saveSchema = z.strictObject({ ...inputCommon, memory: memoryInput.optional(), markdown: z.string().min(1).max(64000).optional(),
   path: path.optional(), expected_hash: hash.optional(), dry_run: z.boolean().default(false) });
 
-export const AMP_INPUT_SCHEMAS = { save: saveSchema, search: searchSchema, read: readSchema, validate: validateSchema };
+// Expose common memory fields within the MCP client budget. Zod still validates
+// the full memory input, including optional fields omitted from the tool catalog.
+const saveToolSchema = saveSchema.extend({
+  memory: saveSchema.shape.memory.meta({
+    description: 'Structured memory. Optional metadata includes conditions ({key, equals} pairs), exceptions ({when, reason}), aliases and event.',
+    properties: z.toJSONSchema(memoryInput.pick({
+      claim: true, title: true, basis: true, rationale: true, limitations: true, evidence: true,
+    }), { io: 'input' }).properties,
+    additionalProperties: true,
+  }),
+});
+
+export const AMP_INPUT_SCHEMAS = { save: saveToolSchema, search: searchSchema, read: readSchema, validate: validateSchema };
 
 export const AMP_TOOLS = [
-  { name: 'orgbrain_wiki_amp_save', description: 'Save an amp/0.4 Markdown memory with block YAML metadata, using memory or markdown. Only claim is required; add known conditions, exceptions, limitations and evidence refs source:ID@VERSION#Lstart-Lend. Source ranges are checked and pinned before saving; saved metadata does not embed JSON objects or arrays. Markdown also accepts a project_index: supply matching project_id; exactly one canonical amp/projects/<encoded-project-id>/index.md is used. Pass expected_hash for updates. Writes a personal Wiki page only; never confirms memories or authorizes procedure execution.', inputSchema: z.toJSONSchema(saveSchema, { io: 'input' }) },
+  { name: 'orgbrain_wiki_amp_save', description: 'Save a personal Wiki AMP 0.4 page. Send memory (claim required) or markdown. Include known conditions, exceptions, limitations and source refs (source:ID@VERSION#Lstart-Lend). For a Markdown project index, match project_id. Pass expected_hash for updates. Saving grants no execution authority.', inputSchema: z.toJSONSchema(saveToolSchema, { io: 'input' }) },
   { name: 'orgbrain_wiki_amp_search', description: 'Search AMP memories and same-scope Wiki originals. With project_id, read the returned project_index before work even when the query did not match it. Full memories are Markdown by default (memory_format=json for fields). Default explain mode returns candidates, including non-applicability reasons; follow next_read. detail=memory preserves qualifications; detail=evidence verifies sources. Apply mode never admits legacy fallback. No model calls or writes.', inputSchema: z.toJSONSchema(searchSchema, { io: 'input' }) },
   { name: 'orgbrain_wiki_amp_read', description: 'Read an AMP memory or project index at its expected hash. For a project index, read always entries and relevant procedures using amp_search with their path and the same project_id. Memories retain conditions and exceptions; include_evidence verifies pinned sources. Retrieval and hash checks do not authorize actions or verify meaning.', inputSchema: z.toJSONSchema(readSchema, { io: 'input' }) },
   { name: 'orgbrain_wiki_amp_validate', description: 'Validate one AMP page, every index target and immutable source pin. Structural and hash checks do not verify meaning or historical execution.', inputSchema: z.toJSONSchema(validateSchema, { io: 'input' }) },

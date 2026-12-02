@@ -62,6 +62,14 @@ async function readJsonRpc(response: Response) {
   return JSON.parse(text) as Record<string, unknown>;
 }
 
+function countSchemaProperties(schema: unknown): number {
+  if (!schema || typeof schema !== "object") return 0;
+  const properties = "properties" in schema && schema.properties && typeof schema.properties === "object"
+    ? Object.keys(schema.properties).length
+    : 0;
+  return Object.values(schema).reduce<number>((total, child) => total + countSchemaProperties(child), properties);
+}
+
 describe("MCP 2026-07-28 stateless transport", () => {
   it("publishes all four AMP tools with portable patterns and explicit exclusions", async () => {
     const app = new Hono<{ Bindings: Env }>();
@@ -80,6 +88,26 @@ describe("MCP 2026-07-28 stateless transport", () => {
         } } } });
       }
     }
+  });
+
+  it.each([
+    { name: "orgbrain_wiki_amp_save", byteLimit: 2200, propertyLimit: 25 },
+    { name: "orgbrain_memories_search", byteLimit: 2600, propertyLimit: 33 }
+  ])("keeps $name within the Antigravity cache budget", async ({ name, byteLimit, propertyLimit }) => {
+    const app = new Hono<{ Bindings: Env }>();
+    mountMcp(app);
+    const response = await app.fetch(modernRequest("tools/list", 1), {
+      ...testEnv(), ORGBRAIN_AMP_ENABLED: "true"
+    }, {} as ExecutionContext);
+    expect(response.status).toBe(200);
+    const { result } = await response.json() as {
+      result: { tools: Array<{ name: string; description: string; inputSchema: object }> }
+    };
+    const tool = result.tools.find(entry => entry.name === name);
+    expect(tool).toBeDefined();
+    const cached = { name, description: tool!.description, parameters: tool!.inputSchema };
+    expect(new TextEncoder().encode(JSON.stringify(cached)).byteLength).toBeLessThan(byteLimit);
+    expect(countSchemaProperties(cached.parameters)).toBeLessThanOrEqual(propertyLimit);
   });
 
   it("serves discovery and tool catalogs without a protocol session", async () => {

@@ -10,7 +10,10 @@ it("returns the original recording account and client after sharing, until acces
   const { env, sql } = memoryD1Fixture();
   const tenant = "pilot";
   const project = "cross-client";
-  const query = { project_id: project, q: "marigold", strict_project: true };
+  const query = {
+    project_id: project, q: "marigold", strict_project: true,
+    use_context: { task: "Look up release instructions", target: "Marigold" }
+  };
   const author = "user:alice";
   const collaborator = "user:bob";
   const call = async (principal: string, recordingClient: string, name: string, args: object) => {

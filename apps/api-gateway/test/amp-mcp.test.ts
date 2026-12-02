@@ -35,6 +35,35 @@ function setup() {
 }
 
 describe("Cloud AMP MCP entry point", () => {
+  it.each(["/absolute.md", "./current.md", "safe/../parent.md", "safe\\backslash.md", "notes.txt"])(
+    "rejects the AMP save path %s without writing",
+    async path => {
+      const { call, sql } = setup();
+      const result = await call("orgbrain_wiki_amp_save", { project_id: "p", path, memory: { claim: "Test" } });
+      expect(result.payload).toBeNull();
+      expect(JSON.stringify(result.body)).toContain("path");
+      expect(sql.prepare("SELECT COUNT(*) AS n FROM amp_pages").get()).toMatchObject({ n: 0 });
+    }
+  );
+
+  it.each([
+    { args: {}, error: "memory_or_markdown" },
+    { args: { memory: { claim: "Test" }, markdown: "# Test" }, error: "memory_or_markdown" },
+    { args: { memory: { claim: 42 } }, error: "claim" },
+    { args: { memory: { claim: "Test", unknown: true } }, error: "unknown" },
+    { args: { memory: { claim: "Test", conditions: [{ key: "constructor", equals: true }] } }, error: "conditions" },
+    { args: { memory: { claim: "Test", exceptions: [{ when: [{ key: "prototype", equals: true }], reason: "Test" }] } }, error: "exceptions" },
+    { args: { memory: { claim: "Test", evidence: [{ ref: "bad-ref" }] } }, error: "evidence" },
+    { args: { memory: { claim: "Test", basis: "observed_execution" } }, error: "amp_event_required" },
+    { args: { markdown: "---\namp: '0.4'\nconditions:\n  constructor: true\n---\nTest\n" }, error: "conditions" }
+  ])("rejects invalid AMP save payloads ($error) without writing", async ({ args, error }) => {
+    const { call, sql } = setup();
+    const result = await call("orgbrain_wiki_amp_save", { project_id: "p", ...args });
+    expect(result.payload).toBeNull();
+    expect(JSON.stringify(result.body)).toContain(error);
+    expect(sql.prepare("SELECT COUNT(*) AS n FROM amp_pages").get()).toMatchObject({ n: 0 });
+  });
+
   it("continues to reject unsafe AMP paths and reserved fact and condition keys", async () => {
     const { call } = setup();
     const scope = { project_id: "p" };
@@ -75,7 +104,10 @@ describe("Cloud AMP MCP entry point", () => {
   it("compares a common project index to the caller's own index without choosing a person", async () => {
     const { call } = setup();
     const index = "---\namp: '0.4'\nkind: project_index\nproject_id: p\n---\n# Mine\n\nMy practices.\n\n## Procedures\n- [Tests](amp/mine.md): Local tests.\n";
-    await call("orgbrain_wiki_amp_save", { project_id: "p", markdown: index });
+    const saved = await call("orgbrain_wiki_amp_save", { project_id: "p", markdown: index });
+    expect(saved.payload, JSON.stringify(saved.body)).toMatchObject({
+      protocol: "amp/0.4", kind: "project_index", path: "amp/projects/p/index.md", writes_performed: true
+    });
     await call("orgbrain_project_index_common_publish", { project_id: "p", entries: [
       { key: "tests", title: "Tests", command: "pnpm test", source: "package.json" },
       { key: "lint", title: "Lint", command: "pnpm lint", source: "package.json" }
@@ -123,13 +155,18 @@ describe("Cloud AMP MCP entry point", () => {
     const source = await call("orgbrain_wiki_ingest", { project_id: "p", name: "guide", text: "Canary launch condition." });
     expect(source.payload, JSON.stringify(source.body)).toHaveProperty("source_id");
     const saved = await call("orgbrain_wiki_amp_save", { project_id: "p", memory: {
-      claim: "Canary launch condition.", evidence: [{ ref: `source:${source.payload.source_id}@1#L1-L1` }]
+      claim: "Canary launch condition.",
+      conditions: [{ key: "environment", equals: "staging" }],
+      exceptions: [{ when: [{ key: "frozen", equals: true }], reason: "Release freeze" }],
+      evidence: [{ ref: `source:${source.payload.source_id}@1#L1-L1` }]
     } });
     expect(saved.payload, JSON.stringify(saved.body)).toMatchObject({ protocol: "amp/0.4", writes_performed: true });
     const search = await call("orgbrain_wiki_amp_search", { project_id: "p", query: "Canary", fallback: false });
     expect(search.payload.results[0]).toMatchObject({ requires_read: true, path: saved.payload.path });
     const read = await call("orgbrain_wiki_amp_read", { ...search.payload.results[0].next_read.arguments, include_evidence: true });
     expect(read.payload.results[0]).toMatchObject({ evidence_integrity: "verified", requires_read: false });
+    expect(read.payload.results[0].memory).toContain("staging");
+    expect(read.payload.results[0].memory).toContain("Release freeze");
   });
 
   it("denies read-only writes and ungranted tenants, and isolates different authenticated owners", async () => {
