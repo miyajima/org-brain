@@ -148,6 +148,11 @@ describe('opt-in device authorization and strict refresh security', () => {
         expect((await call(name, { ...scope, project_id: 'project-b' })).status).toBe(403);
         expect((await call(name, { ...scope, tenant_id: 'other' })).status).toBe(403);
       }
+      for (const action of ['common', 'compare']) {
+        expect((await call('orgbrain_project_index_read', { ...scope, action })).status).toBe(200);
+        expect((await call('orgbrain_project_index_read', { ...scope, action, project_id: 'project-b' })).status).toBe(403);
+        expect((await call('orgbrain_project_index_read', { ...scope, action, tenant_id: 'other' })).status).toBe(403);
+      }
       const runtime = (globalThis as any).process;
       const fs = runtime.getBuiltinModule('node:fs'), os = runtime.getBuiltinModule('node:os'), path = runtime.getBuiltinModule('node:path');
       const child = runtime.getBuiltinModule('node:child_process');
@@ -192,6 +197,11 @@ describe('opt-in device authorization and strict refresh security', () => {
       expect(JSON.parse(adoptedBody.result.content[0].text)).toMatchObject({ saved: true });
       expect((await call('orgbrain_project_index_personal_create', { ...scope, project_id: 'project-b', entries })).status).toBe(403);
       expect((await call('orgbrain_project_index_personal_create', { ...scope, tenant_id: 'other', entries })).status).toBe(403);
+      const nestedScope = { ...scope, action: 'common_publish', payload: { entries, project_id: 'project-b', tenant_id: 'other' } };
+      const canonicalPublish = await call('orgbrain_project_index_write', nestedScope);
+      expect(canonicalPublish.status).toBe(200);
+      expect((await canonicalPublish.json<any>()).result?.isError).toBe(true);
+      expect((await call('orgbrain_project_index_write', { ...nestedScope, project_id: 'project-b' })).status).toBe(403);
       const publish = await call('orgbrain_project_index_common_publish', { ...scope, entries });
       expect((await publish.json<any>()).result?.isError).toBe(true);
       expect((f.sql.prepare('SELECT count(*) AS n FROM project_common_indexes').get() as any).n).toBe(1);

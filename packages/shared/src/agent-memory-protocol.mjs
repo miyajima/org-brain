@@ -97,7 +97,7 @@ const saveSchema = z.strictObject({ ...inputCommon, memory: memoryInput.optional
 // the full memory input, including optional fields omitted from the tool catalog.
 const saveToolSchema = saveSchema.extend({
   memory: saveSchema.shape.memory.meta({
-    description: 'Structured memory. Optional metadata includes conditions ({key, equals} pairs), exceptions ({when, reason}), aliases and event.',
+    description: 'Structured memory. Optional metadata includes conditions ({key, equals} pairs), exceptions ({when, reason}), aliases, and event ({kind,at,summary}; required when basis is observed_execution or reported_execution).',
     properties: z.toJSONSchema(memoryInput.pick({
       claim: true, title: true, basis: true, rationale: true, limitations: true, evidence: true,
     }), { io: 'input' }).properties,

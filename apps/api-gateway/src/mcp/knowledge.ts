@@ -10,10 +10,10 @@ import { getDomainContext, queryMetrics, searchManagedObjects } from "../domain-
 import { recordDomainRecallFeedback } from "../domain-recall-service";
 import { getDecisionResources, getResourceDecisions, searchKnowledgeResources } from "../resource-decision-service";
 import type { OrgBrainMcpTools } from "../mcp";
-import { sourceRefSchema, ownerRefSchema, toContent, registerTool, normalizeTenant, workTypeSchema } from "./common";
+import { sourceRefSchema, ownerRefSchema, toContent, normalizeTenant, workTypeSchema } from "./common";
 
 export function registerKnowledge(tools: OrgBrainMcpTools) {
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_business_categories_list",
       {
         tenant_id: z.string().optional(),
@@ -26,7 +26,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_business_categories_create",
       {
         tenant_id: z.string().optional(),
@@ -46,7 +46,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_business_categories_update",
       {
         tenant_id: z.string().optional(),
@@ -69,7 +69,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
     );
 
   if (teamKnowledgeEnabled(tools.env)) {
-      registerTool(tools.server, "orgbrain_shared_knowledge_get", {
+      tools.catalog.add("orgbrain_shared_knowledge_get", {
         tenant_id: z.string().optional(),
         id: z.string().min(1).max(160)
       }, async ({ tenant_id, id }) => {
@@ -79,7 +79,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read");
     }
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_decision_review_queue",
       {
         tenant_id: z.string().optional(),
@@ -98,7 +98,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_decision_memories_create",
       {
         target_tenant_id: z.literal("all").optional(),
@@ -142,7 +142,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, "orgbrain_shared_record_get", {
+  tools.catalog.add("orgbrain_shared_record_get", {
       tenant_id: z.string().optional(),
       project_id: z.string().optional(),
       target_tenant_id: z.literal("all"),
@@ -163,7 +163,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }));
     }, "read");
 
-  registerTool(tools.server, "orgbrain_knowledge_docs_search", {
+  tools.catalog.add("orgbrain_knowledge_docs_search", {
       tenant_id: z.string().optional(), project_id: z.string().optional(),
       q: z.string().min(1).max(500), limit: z.number().int().min(1).max(50).optional()
     }, async ({ tenant_id, project_id, ...payload }) => {
@@ -172,7 +172,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       return toContent(await searchKnowledgeDocs(tools.env, { ...payload, tenant_id: tenantId, project_id }, { principal: tools.props.principal }));
     }, "read");
 
-  registerTool(tools.server, "orgbrain_shared_doc_upsert", {
+  tools.catalog.add("orgbrain_shared_doc_upsert", {
       tenant_id: z.string().optional(), project_id: z.string().optional(),
       target_tenant_id: z.literal("all"),
       title: z.string().min(1).max(200), slug: z.string().min(1).max(300),
@@ -184,7 +184,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
         () => upsertKnowledgeDoc(tools.env, allTenantPayload("doc", payload), { principal: tools.props.principal })));
     }, "write");
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_decision_memories_search",
       {
         tenant_id: z.string().optional(),
@@ -216,7 +216,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_resource_search",
       {
         tenant_id: z.string().optional(),
@@ -236,7 +236,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_resource_decisions",
       {
         tenant_id: z.string().optional(),
@@ -255,7 +255,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_decision_resources",
       {
         tenant_id: z.string().optional(),
@@ -275,7 +275,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_domain_context",
       {
         tenant_id: z.string().optional(),
@@ -294,7 +294,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_managed_object_search",
       {
         tenant_id: z.string().optional(),
@@ -315,7 +315,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_metric_query",
       {
         tenant_id: z.string().optional(),
@@ -334,7 +334,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_domain_recall_feedback",
       {
         tenant_id: z.string().optional(),

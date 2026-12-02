@@ -10,7 +10,16 @@ import { ingestVerifiedKnowledgeBundle } from "../verified-ingestion-service";
 import { enqueueMemoryExtraction } from "../memory-extraction-enqueue-service";
 import { getTaskCommitmentContext, ingestLearningContractBatch } from "../memory-contract-service";
 import type { OrgBrainMcpTools } from "../mcp";
-import { toContent, registerTool, normalizeTenant, workTypeSchema } from "./common";
+import { toContent, normalizeTenant, workTypeSchema } from "./common";
+
+// A type array represents nullable strings without duplicating the string type.
+function optionalNullableString(maxLength: number) {
+  return z.string().max(maxLength).nullable().optional().meta({
+    type: ["string", "null"],
+    maxLength,
+    anyOf: undefined
+  });
+}
 
 export function registerMemoryCapture(tools: OrgBrainMcpTools) {
   const captureEvidenceSchema = z.object({
@@ -116,7 +125,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       avoidance_rule: z.string().max(1000).nullable().optional()
     };
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_memory_observe",
       learningEventShape,
       async (event) => {
@@ -131,7 +140,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_task_context_get",
       {
         tenant_id: z.string().optional(),
@@ -170,7 +179,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       expires_at: z.number().int().nullable().optional()
     });
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_learning_batch_ingest",
       {
         tenant_id: z.string().optional(),
@@ -217,7 +226,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_memory_extraction_enqueue",
       {
         tenant_id: z.string().optional(),
@@ -254,7 +263,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_memory_commit_verified",
       {
         tenant_id: z.string().optional(),
@@ -277,7 +286,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memories_extract",
       {
         tenant_id: z.string().optional(),
@@ -305,7 +314,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_conversation_memories_stage",
       {
         tenant_id: z.string().optional(),
@@ -325,7 +334,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, "orgbrain_conversation_memories_revise", {
+  tools.catalog.add("orgbrain_conversation_memories_revise", {
       tenant_id: z.string().optional(), confirmation_token: z.string().min(1).max(64),
       expected_candidate_hash: z.string().regex(/^[a-f0-9]{64}$/u), expected_revision: z.number().int().min(1),
       conversation: z.record(z.string(), z.unknown()), execute: z.boolean().optional(),
@@ -339,7 +348,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
           execute, expectedPlanHash: expected_plan_hash, revisionOf: { confirmationToken: confirmation_token, expectedCandidateHash: expected_candidate_hash, expectedRevision: expected_revision } })));
     }, "write");
 
-  registerTool(tools.server, "orgbrain_memories_confirmation_cancel", {
+  tools.catalog.add("orgbrain_memories_confirmation_cancel", {
       tenant_id: z.string().optional(), confirmation_token: z.string().min(1).max(64),
       expected_candidate_hash: z.string().regex(/^[a-f0-9]{64}$/u), expected_revision: z.number().int().min(1), reason: z.string().min(1).max(500)
     }, async ({ tenant_id, ...input }) => {
@@ -349,7 +358,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       return toContent(await tools.auditedMutation(tenantId,"mcp.orgbrain_memories_confirmation_cancel","memory_confirmation", () => cancelMemoryConfirmation(tools.env,tenantId,input,tools.props.principal,tools.props.defaultRole)));
     }, "write");
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_memories_propose",
       {
         tenant_id: z.string().optional(),
@@ -368,8 +377,8 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
           summary: z.string().max(1000).optional(),
           tags: z.array(z.string().min(1).max(64)).max(16).optional(),
           created_at: z.number().int().optional(),
-          project_id: z.string().max(128).nullable().optional(),
-          business_category_id: z.string().max(128).nullable().optional(),
+          project_id: optionalNullableString(128),
+          business_category_id: optionalNullableString(128),
           work_type: workTypeSchema.nullable().optional()
         }),
         entities: z.array(z.object({
@@ -377,13 +386,13 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
           entity_type: z.enum(["person", "service", "project", "team", "org", "document", "unknown"]).optional(),
           role: z.enum(["subject", "author", "decision_maker", "reviewer", "mentioned"]).optional(),
           confidence_score: z.number().optional(),
-          external_ref: z.string().max(256).nullable().optional()
+          external_ref: optionalNullableString(256)
         })).max(8).optional(),
         evidence: z.array(z.object({
           evidence_type: z.enum(["memory", "task_event", "artifact", "doc", "file", "command", "thread", "external"]).optional(),
           evidence_ref: z.string().min(1).max(512),
           relation: z.enum(["supports", "contradicts", "context_for"]).optional(),
-          note: z.string().max(500).nullable().optional(),
+          note: optionalNullableString(500),
           weight_score: z.number().optional()
         })).max(8).optional()
       },
@@ -404,7 +413,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_memories_capture_rationale",
       {
         tenant_id: z.string().optional(),
@@ -443,7 +452,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memories_confirm",
       {
         tenant_id: z.string().optional(),
@@ -488,7 +497,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_memories_confirmation_status",
       { tenant_id: z.string().optional(), confirmation_token: z.string().min(1).max(64) },
       async ({ tenant_id, confirmation_token }) => {
@@ -499,7 +508,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memories_upsert",
       {
         target_tenant_id: z.literal("all").optional(),
@@ -539,7 +548,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memories_refresh",
       {
         tenant_id: z.string().optional(),
@@ -565,7 +574,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memories_suppress",
       {
         tenant_id: z.string().optional(),

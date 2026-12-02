@@ -7,10 +7,10 @@ import { recordMemoryUsage } from "../memory-effect-service";
 import { getMemoryQualityAudit } from "../memory-quality-service";
 import { isResumeInstruction } from "../natural-task-search-service";
 import type { OrgBrainMcpTools } from "../mcp";
-import { toContent, registerTool, normalizeTenant, workTypeSchema } from "./common";
+import { toContent, normalizeTenant, workTypeSchema } from "./common";
 
 export function registerMemoryRead(tools: OrgBrainMcpTools) {
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memories_list",
       {
         tenant_id: z.string().optional(),
@@ -34,7 +34,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_memory_quality_audit",
       {
         tenant_id: z.string().optional(),
@@ -60,7 +60,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memories_search",
       {
         tenant_id: z.string().optional(),
@@ -88,15 +88,15 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
         task_context: z.object({project_id:z.string().min(1).max(128),task_key:z.string().min(1).max(128),subject_query:z.string().min(1).max(500)}).strict().optional(),
         use_snapshot_id: z.string().max(128).optional(),
         // Keep the public tool definition compact while retaining validation for each field.
-        use_context: z.object({
+        use_context: z.record(z.string(), z.unknown()).pipe(z.object({
           task: z.string().max(600).optional(),
           target: z.string().max(600).optional(),
           constraints: z.string().max(600).optional(),
           conditions: z.string().max(600).optional()
-        }).optional().meta({
+        })).optional().meta({
           description: "Optional strings (max 600): task, target, constraints, conditions.",
-          properties: {},
-          additionalProperties: true
+          additionalProperties: true,
+          propertyNames: undefined
         }),
         trace_id: z.string().max(128).nullable().optional(),
         external_run_id: z.string().max(256).nullable().optional(),
@@ -215,7 +215,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_memories_retrieve_context",
       {
         tenant_id: z.string().optional(),
@@ -247,7 +247,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memories_profile",
       {
         tenant_id: z.string().optional(),

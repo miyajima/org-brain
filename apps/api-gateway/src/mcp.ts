@@ -1,9 +1,10 @@
+import { McpToolCatalog, type McpCatalogView } from "./mcp/catalog";
 import { registerMemoryRead } from "./mcp/memory-read";
 import { registerMemoryCapture } from "./mcp/memory-capture";
 import { registerContextUse } from "./mcp/context-use";
 import { registerKnowledge } from "./mcp/knowledge";
 import { registerOperations } from "./mcp/operations";
-import { registerTool, normalizeTenant, toContent, type AgentProps } from "./mcp/common";
+import { normalizeTenant, toContent, type AgentProps } from "./mcp/common";
 
 import { CloudAmpService, ampSourceInputShape, ampSourceReadInputShape } from "./amp-service";
 import { projectCommonEntries, projectIndexEvidence, publishProjectCommonIndex, readProjectCommonIndex, savePersonalProjectIndex } from "./project-common-index";
@@ -96,11 +97,16 @@ export class OrgBrainMcpTools {
     }
   );
 
+  readonly catalog: McpToolCatalog;
+
   constructor(
     readonly env: Env,
     readonly props: AgentProps,
-    readonly executionContext?: Pick<ExecutionContext, "waitUntil">
-  ) {}
+    readonly executionContext?: Pick<ExecutionContext, "waitUntil">,
+    view: McpCatalogView = "full"
+  ) {
+    this.catalog = new McpToolCatalog(this.server, env, props, view);
+  }
 
   get memoryRecording(): MemoryRecording | undefined {
     const principal = this.props.authSource === "oauth" ? this.props.principal : this.props.ownerPrincipal;
@@ -187,7 +193,7 @@ export class OrgBrainMcpTools {
         { name: "orgbrain_wiki_source_read", action: "sourceRead", shape: ampSourceReadInputShape }
       ];
       for (const { name, action, shape } of definitions) {
-        registerTool(this.server, name, { ...shape, ...scope }, async input => {
+        this.catalog.add(name, { ...shape, ...scope }, async input => {
           const tenantId = normalizeTenant(input.tenant_id, this.props);
           const mutation = action === "save" || action === "ingest";
           await this.requirePermission(tenantId, mutation ? "write" : "read", input.project_id);
@@ -197,12 +203,12 @@ export class OrgBrainMcpTools {
         }, (action === "save" || action === "ingest" ? "write" : "read"));
       }
       const commonScope = { tenant_id: z.string().optional(), project_id: z.string().trim().min(1).max(256) };
-      registerTool(this.server, "orgbrain_project_index_common_read", commonScope, async input => {
+      this.catalog.add("orgbrain_project_index_common_read", commonScope, async input => {
         const tenantId = normalizeTenant(input.tenant_id, this.props);
         await this.requirePermission(tenantId, "read", input.project_id);
         return toContent(await readProjectCommonIndex(this.env, { tenantId, projectId: input.project_id, principal: this.props.principal }));
       }, "read");
-      registerTool(this.server, "orgbrain_project_index_compare", commonScope, async input => {
+      this.catalog.add("orgbrain_project_index_compare", commonScope, async input => {
         const tenantId = normalizeTenant(input.tenant_id, this.props);
         await this.requirePermission(tenantId, "read", input.project_id);
         const scope = { tenantId, projectId: input.project_id, principal: this.props.principal };
@@ -233,7 +239,7 @@ export class OrgBrainMcpTools {
         if (countAmpTokens(result) > 16000) throw Error("project_index_comparison_too_large");
         return toContent(result);
       }, "read");
-      registerTool(this.server, "orgbrain_project_index_common_publish", {
+      this.catalog.add("orgbrain_project_index_common_publish", {
         ...commonScope, entries: projectCommonEntries, expected_hash: z.string().optional()
       }, async input => {
         const tenantId = normalizeTenant(input.tenant_id, this.props);
@@ -242,7 +248,7 @@ export class OrgBrainMcpTools {
         return toContent(await this.auditedMutation(tenantId, "orgbrain_project_index_common_publish", "project_index", () =>
           publishProjectCommonIndex(this.env, { tenantId, projectId: input.project_id, principal: this.props.principal }, input.entries, input.expected_hash)));
       }, "write");
-      registerTool(this.server, "orgbrain_project_index_personal_create", {
+      this.catalog.add("orgbrain_project_index_personal_create", {
         ...commonScope, entries: projectCommonEntries, evidence: projectIndexEvidence.optional(), source_text: z.string().min(1).max(12000).optional()
       }, async input => {
         const tenantId = normalizeTenant(input.tenant_id, this.props);
@@ -251,7 +257,7 @@ export class OrgBrainMcpTools {
         return toContent({ tenant_id: tenantId, project_id: input.project_id, ...(await this.auditedMutation(tenantId, "orgbrain_project_index_personal_create", "project_index", () =>
           savePersonalProjectIndex(this.env, { tenantId, projectId: input.project_id, principal: this.props.principal }, { entries: input.entries, evidence: input.evidence, sourceText: input.source_text }))) });
       }, "write");
-      registerTool(this.server, "orgbrain_project_index_adopt", {
+      this.catalog.add("orgbrain_project_index_adopt", {
         ...commonScope, key: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
         common_hash: z.string().regex(/^[a-f0-9]{64}$/), personal_hash: z.string().regex(/^[a-f0-9]{64}$/)
       }, async input => {
@@ -268,13 +274,17 @@ export class OrgBrainMcpTools {
     registerContextUse(this);
     registerKnowledge(this);
     registerOperations(this);
-
-
+    this.catalog.registerConsolidatedTools();
   }
 }
 
-export async function createOrgBrainMcpServer(env: Env, props: AgentProps, executionContext?: Pick<ExecutionContext, "waitUntil">) {
-  const tools = new OrgBrainMcpTools(env, props, executionContext);
+export async function createOrgBrainMcpServer(
+  env: Env,
+  props: AgentProps,
+  executionContext?: Pick<ExecutionContext, "waitUntil">,
+  view: McpCatalogView = "full"
+) {
+  const tools = new OrgBrainMcpTools(env, props, executionContext, view);
   await tools.init();
   return tools.server;
 }
@@ -311,15 +321,24 @@ function mcpTransportValidationResponse(request: Request): Response | undefined 
   return originValidationResponse(request, [...acceptedOriginHostnames]);
 }
 
-export async function assertMcpToolAllowed(request: Request, props: AgentProps): Promise<void> {
+function readMcpRequestBody(request: Request) {
+  return request.method === "POST" ? request.clone().json<{
+    method?: unknown;
+    params?: { name?: unknown; arguments?: Record<string, unknown> };
+  }>().catch(() => null) : Promise.resolve(null);
+}
+
+export async function assertMcpToolAllowed(
+  request: Request,
+  props: AgentProps,
+  parsedBody?: Awaited<ReturnType<typeof readMcpRequestBody>>
+): Promise<void> {
   if (!props.allowedTools && props.authSource !== "oauth") return;
   if (request.method !== "POST") {
     throw new HttpError(403, "forbidden", "This MCP client installation can only call its allowed hook tool");
   }
-  const body = await request.clone().json<{
-    method?: unknown;
-    params?: { name?: unknown; arguments?: Record<string, unknown> };
-  }>().catch(() => null);
+  const body = parsedBody === undefined ? await readMcpRequestBody(request) : parsedBody;
+  if (body?.method === "tools/list" && props.authSource === "access-service") return;
   if (body?.method !== "tools/call" || typeof body.params?.name !== "string") {
     // The transport rejects initialize with a protocol-version hint for negotiating OAuth clients.
     if (props.authSource === "oauth" &&
@@ -452,9 +471,16 @@ export async function handleOrgBrainMcpRequest(
       };
       const transportValidationResponse = mcpTransportValidationResponse(request);
       if (transportValidationResponse) return transportValidationResponse;
-      await assertMcpToolAllowed(request, props);
+      const body = await readMcpRequestBody(request);
+      await assertMcpToolAllowed(request, props, body);
+      const full = new URL(request.url).searchParams.get("catalog") === "full";
+      let view: McpCatalogView = "full";
+      if (body?.method === "tools/list") {
+        if (props.authSource === "access-service" && props.allowedTools) view = "installation";
+        else if (!full) view = "interactive";
+      }
       const handler = createMcpHandler(
-        () => createOrgBrainMcpServer(env, props, ctx),
+        () => createOrgBrainMcpServer(env, props, ctx, view),
         {
           // Hono mount strips /mcp for Access requests. The OAuth provider calls
           // this handler directly with the canonical path still present.

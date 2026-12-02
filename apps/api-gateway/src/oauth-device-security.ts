@@ -288,6 +288,8 @@ export class OAuthDeviceSecurity {
     const args = body.params?.arguments;
     if (!args || args.tenant_id !== props.tenantId) return false;
     switch (body.params.name) {
+      case 'orgbrain_project_index_read':
+      case 'orgbrain_project_index_write':
       case 'orgbrain_project_index_common_read':
       case 'orgbrain_project_index_common_publish':
       case 'orgbrain_project_index_compare':

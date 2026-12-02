@@ -27,7 +27,7 @@ describe("MCP tool contract", () => {
   beforeEach(() => resetCapturedMcpToolContracts());
 
   it("captures all schemas and scope mappings from the shared registry", async () => {
-    await createOrgBrainMcpServer({} as Env, {
+    await createOrgBrainMcpServer({ ORGBRAIN_AMP_ENABLED: "true", TEAM_KNOWLEDGE_ENABLED: "true" } as Env, {
       principal: "manifest-generator",
       ownerPrincipal: "manifest-generator",
       runtimeActor: "manifest-generator",
@@ -35,7 +35,7 @@ describe("MCP tool contract", () => {
       allowedTenants: ["manifest"],
       defaultRole: "reader",
       authSource: "access-service"
-    });
+    }, undefined, "full");
     const tools = capturedMcpToolContracts();
     expect(canonicalNullableTypes(tools)).toEqual(canonicalNullableTypes(manifest.tools));
     expect(new Set(tools.map((tool) => tool.name)).size).toBe(tools.length);
@@ -47,6 +47,12 @@ describe("MCP tool contract", () => {
       permission: "write",
       scope: "orgbrain:write"
     });
+    for (const name of ["orgbrain_project_index_write", "orgbrain_project_index_common_publish"]) {
+      expect(tools.find(tool => tool.name === name)).toMatchObject({
+        permission: "write",
+        scope: "orgbrain:write"
+      });
+    }
     expect(tools.every((tool) => tool.input_schema.type === "object")).toBe(true);
   });
 });

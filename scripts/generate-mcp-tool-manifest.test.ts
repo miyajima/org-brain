@@ -10,7 +10,7 @@ import type { Env } from "../apps/api-gateway/src/types";
 
 test("generate the MCP tool manifest fixture", async () => {
   resetCapturedMcpToolContracts();
-  await createOrgBrainMcpServer({} as Env, {
+  await createOrgBrainMcpServer({ ORGBRAIN_AMP_ENABLED: "true", TEAM_KNOWLEDGE_ENABLED: "true" } as Env, {
     principal: "manifest-generator",
     ownerPrincipal: "manifest-generator",
     runtimeActor: "manifest-generator",
@@ -18,7 +18,7 @@ test("generate the MCP tool manifest fixture", async () => {
     allowedTenants: ["manifest"],
     defaultRole: "reader",
     authSource: "access-service"
-  });
+  }, undefined, "full");
   const tools = capturedMcpToolContracts();
   const serialized = `${JSON.stringify({
     contract_version: "orgbrain-mcp-tool-manifest/v1",

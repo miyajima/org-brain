@@ -7,10 +7,10 @@ import { reportMemoryImpact, startMemoryImpact } from "../memory-impact-service"
 import { listMemoryIntegrityIssues, proposeMemoryRelation, reportMemoryFeedback, reviewMemoryFeedback, reviewMemoryRelation } from "../memory-integrity-service";
 import { getMemoryAgingPlan } from "../memory-aging-service";
 import type { OrgBrainMcpTools } from "../mcp";
-import { sourceRefSchema, agentMessageTargetTypeSchema, agentMessageStatusSchema, toContent, registerTool, normalizeTenant } from "./common";
+import { sourceRefSchema, agentMessageTargetTypeSchema, agentMessageStatusSchema, toContent, normalizeTenant } from "./common";
 
 export function registerOperations(tools: OrgBrainMcpTools) {
-  registerTool(tools.server, "orgbrain_memory_feedback_report", {
+  tools.catalog.add("orgbrain_memory_feedback_report", {
       tenant_id: z.string().optional(), memory_id: z.string(), memory_version: z.number().int().positive(),
       kind: z.enum(["stale", "wrong"]), reason: z.string(),
       evidence: z.array(z.object({ type: z.string(), ref: z.string() })).min(1)
@@ -20,7 +20,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       return toContent(await reportMemoryFeedback(tools.env, tenantId, payload, tools.props.principal));
     }, "write");
 
-  registerTool(tools.server, "orgbrain_memory_feedback_review", {
+  tools.catalog.add("orgbrain_memory_feedback_review", {
       tenant_id: z.string().optional(), feedback_id: z.string(), decision: z.enum(["confirm", "reject"])
     }, async ({ tenant_id, feedback_id, decision }) => {
       const tenantId = normalizeTenant(tenant_id, tools.props);
@@ -28,7 +28,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       return toContent(await reviewMemoryFeedback(tools.env, tenantId, feedback_id, decision, tools.props.principal));
     }, "write");
 
-  registerTool(tools.server, "orgbrain_memory_relation_propose", {
+  tools.catalog.add("orgbrain_memory_relation_propose", {
       tenant_id: z.string().optional(), from_memory_id: z.string(), from_version: z.number().int().positive(),
       to_memory_id: z.string(), to_version: z.number().int().positive(), relation: z.enum(["contradicts", "fixes"]),
       evidence: z.array(z.object({ type: z.string(), ref: z.string() })).min(1)
@@ -38,7 +38,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       return toContent(await proposeMemoryRelation(tools.env, tenantId, payload, tools.props.principal));
     }, "write");
 
-  registerTool(tools.server, "orgbrain_memory_relation_review", {
+  tools.catalog.add("orgbrain_memory_relation_review", {
       tenant_id: z.string().optional(), relation_id: z.string(), decision: z.enum(["confirm", "reject", "resolve"])
     }, async ({ tenant_id, relation_id, decision }) => {
       const tenantId = normalizeTenant(tenant_id, tools.props);
@@ -46,7 +46,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       return toContent(await reviewMemoryRelation(tools.env, tenantId, relation_id, decision, tools.props.principal));
     }, "write");
 
-  registerTool(tools.server, "orgbrain_memory_integrity_issues", {
+  tools.catalog.add("orgbrain_memory_integrity_issues", {
       tenant_id: z.string().optional(), project_id: z.string().min(1)
     }, async ({ tenant_id, project_id }) => {
       const tenantId = normalizeTenant(tenant_id, tools.props);
@@ -54,7 +54,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       return toContent(await listMemoryIntegrityIssues(tools.env, tenantId, project_id, tools.props.principal));
     }, "read");
 
-  registerTool(tools.server, "orgbrain_memory_aging_plan", {
+  tools.catalog.add("orgbrain_memory_aging_plan", {
       tenant_id: z.string().optional(), project_id: z.string().min(1)
     }, async ({ tenant_id, project_id }) => {
       const tenantId = normalizeTenant(tenant_id, tools.props);
@@ -62,7 +62,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       return toContent(await getMemoryAgingPlan(tools.env, tenantId, project_id));
     }, "read");
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_attempt_record",
       { tenant_id: z.string().optional(), attempt: z.object({
         id: z.string().max(128), project_id: z.string().max(128), action_key: z.string().max(128),
@@ -83,7 +83,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_attempts_search",
       { tenant_id: z.string().optional(), project_id: z.string().max(128), action_key: z.string().max(128).optional(), query: z.string().max(1000).optional(), limit: z.number().int().min(1).max(100).optional() },
       async ({ tenant_id, ...input }) => {
@@ -93,7 +93,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_attempt_use_record",
       { tenant_id: z.string().optional(), id: z.string().max(128).optional(), project_id: z.string().max(128),
         attempt_id: z.string().max(128), task_id: z.string().max(128).optional(),
@@ -107,7 +107,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_attempt_use_report",
       { tenant_id: z.string().optional(), project_id: z.string().max(128) },
       async ({ tenant_id, project_id }) => {
@@ -117,7 +117,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_attempt_metrics_report",
       { tenant_id: z.string().optional(), project_id: z.string().max(128) },
       async ({ tenant_id, project_id }) => {
@@ -127,7 +127,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_action_preflight_feedback",
       { tenant_id: z.string().optional(), id: z.string().max(128).optional(), project_id: z.string().max(128),
         preflight_event_id: z.string().max(128), verdict: z.enum(["false_block", "correct_block"]),
@@ -143,7 +143,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_action_preflight",
       { tenant_id: z.string().optional(), project_id: z.string().max(128), action_key: z.string().max(128), conditions: z.record(z.string(), z.string()).optional(),
         change_hypothesis: z.string().max(500).optional(), alternatives: z.array(z.object({ action_key: z.string().max(128), label: z.string().max(240) })).max(5).optional() },
@@ -154,7 +154,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memory_failure_patterns_list",
       {
         tenant_id: z.string().optional(),
@@ -179,7 +179,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       is_active: z.boolean().optional()
     };
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memory_failure_pattern_create",
       { ...failurePatternSchema, pattern_key: z.string().min(1).max(128), label: z.string().min(1).max(240) },
       async ({ tenant_id, ...payload }) => {
@@ -194,7 +194,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memory_failure_pattern_update",
       { pattern_id: z.string().min(1).max(128), ...failurePatternSchema },
       async ({ tenant_id, pattern_id, ...payload }) => {
@@ -209,7 +209,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memory_impact_metrics",
       {
         tenant_id: z.string().optional(),
@@ -222,7 +222,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_messages_send",
       {
         tenant_id: z.string().optional(),
@@ -253,7 +253,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_handoff_send",
       {
         tenant_id: z.string().optional(),
@@ -315,7 +315,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_messages_inbox",
       {
         tenant_id: z.string().optional(),
@@ -338,7 +338,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_messages_get",
       {
         tenant_id: z.string().optional(),
@@ -358,7 +358,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_messages_read",
       {
         tenant_id: z.string().optional(),
@@ -383,7 +383,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_messages_ack",
       {
         tenant_id: z.string().optional(),
@@ -408,7 +408,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memory_impact_start",
       {
         tenant_id: z.string().optional(),
@@ -435,7 +435,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memory_impact_report",
       {
         tenant_id: z.string().optional(),
@@ -463,7 +463,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_task_create",
       {
         tenant_id: z.string().optional(),
@@ -491,7 +491,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_task_get",
       {
         tenant_id: z.string().optional(),
@@ -505,7 +505,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_task_events",
       {
         tenant_id: z.string().optional(),

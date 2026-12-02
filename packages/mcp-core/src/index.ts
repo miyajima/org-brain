@@ -33,6 +33,16 @@ export type McpToolManifestEntry = {
 const capturedContracts = new Map<string, McpToolManifestEntry>();
 
 const WRITE_TOOL_NAMES = new Set([
+  "orgbrain_messages_mutate",
+  "orgbrain_project_index_write",
+  "orgbrain_memory_use_write",
+  "orgbrain_memory_integrity_mutate",
+  "orgbrain_attempts_write",
+  "orgbrain_memory_failure_pattern_write",
+  "orgbrain_memory_telemetry_record",
+  "orgbrain_business_category_write",
+  "orgbrain_conversation_memories_manage",
+  "orgbrain_memories_maintain",
   "orgbrain_project_index_common_publish",
   "orgbrain_project_index_personal_create",
   "orgbrain_project_index_adopt",

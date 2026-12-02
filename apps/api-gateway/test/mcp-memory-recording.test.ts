@@ -6,17 +6,8 @@ import type { McpAuthResult } from "../src/mcp-security";
 import type { Env } from "../src/types";
 import { memoryD1Fixture } from "./fixtures/memory-d1";
 
-it("returns the original recording account and client after sharing, until access is revoked", async () => {
-  const { env, sql } = memoryD1Fixture();
-  const tenant = "pilot";
-  const project = "cross-client";
-  const query = {
-    project_id: project, q: "marigold", strict_project: true,
-    use_context: { task: "Look up release instructions", target: "Marigold" }
-  };
-  const author = "user:alice";
-  const collaborator = "user:bob";
-  const call = async (principal: string, recordingClient: string, name: string, args: object) => {
+function memoryToolCaller(env: Env, tenant: string) {
+  return async (principal: string, recordingClient: string, name: string, args: object) => {
     const auth = {
       tenantId: tenant, allowedTenants: [tenant], principal, runtimeActor: principal,
       source: "oauth", defaultRole: "contributor", scopes: ["orgbrain:read", "orgbrain:write"],
@@ -51,6 +42,40 @@ it("returns the original recording account and client after sharing, until acces
     expect(result, JSON.stringify(result)).not.toHaveProperty("isError", true);
     return JSON.parse(result!.content[0].text);
   };
+}
+
+it("accepts 600 characters and rejects larger or non-string use_context fields", async () => {
+  const { env, sql } = memoryD1Fixture();
+  try {
+    env.API_RATE_LIMITER = { async limit() { return { success: true }; } } as Env["API_RATE_LIMITER"];
+    const fields = ["task", "target", "constraints", "conditions"];
+    const validContext = Object.fromEntries(fields.map(field => [field, "x".repeat(600)]));
+    const call = memoryToolCaller(env, "fixture");
+    const search = (use_context: Record<string, unknown>) =>
+      call("user:fixture", "Codex", "orgbrain_memories_search", { q: "Marigold", use_context });
+    expect((await search(validContext)).results).toEqual([]);
+    await Promise.all(fields.flatMap(field => [
+      expect(search({ ...validContext, [field]: "x".repeat(601) }))
+        .rejects.toThrow(new RegExp(`use_context[.]${field}.*600`, "u")),
+      expect(search({ ...validContext, [field]: 42 }))
+        .rejects.toThrow(new RegExp(`use_context[.]${field}.*expected string`, "iu"))
+    ]));
+  } finally {
+    sql.close();
+  }
+});
+
+it("returns the original recording account and client after sharing, until access is revoked", async () => {
+  const { env, sql } = memoryD1Fixture();
+  const tenant = "pilot";
+  const project = "cross-client";
+  const query = {
+    project_id: project, q: "marigold", strict_project: true,
+    use_context: { task: "Look up release instructions", target: "Marigold" }
+  };
+  const author = "user:alice";
+  const collaborator = "user:bob";
+  const call = memoryToolCaller(env, tenant);
   const propose = (client: string, key: string, source = "fixture", isPrivate = true) =>
     call(author, client, "orgbrain_memories_propose", {
       source, actor_id: collaborator, ...(isPrivate ? { visibility: "private" } : {}), item: {

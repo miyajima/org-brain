@@ -4,7 +4,7 @@
   "tools": [
     {
       "name": "orgbrain_action_preflight",
-      "description": null,
+      "description": "Check a proposed action against prior attempts and known failure patterns before execution.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -68,7 +68,7 @@
     },
     {
       "name": "orgbrain_action_preflight_feedback",
-      "description": null,
+      "description": "Record feedback about an action preflight by event ID.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -133,7 +133,7 @@
     },
     {
       "name": "orgbrain_attempt_metrics_report",
-      "description": null,
+      "description": "Read aggregate attempt metrics for a project.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -157,7 +157,7 @@
     },
     {
       "name": "orgbrain_attempt_record",
-      "description": null,
+      "description": "Record one bounded action attempt with its scope and outcome.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -313,7 +313,7 @@
     },
     {
       "name": "orgbrain_attempt_use_record",
-      "description": null,
+      "description": "Record the stage at which an earlier attempt was considered or used.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -383,7 +383,7 @@
     },
     {
       "name": "orgbrain_attempt_use_report",
-      "description": null,
+      "description": "Report how attempts in a project were reused through the action lifecycle.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -406,8 +406,44 @@
       "scope": "orgbrain:read"
     },
     {
+      "name": "orgbrain_attempts_read",
+      "description": "Search recorded attempts or read reports about their reuse and outcomes.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "search",
+              "use_report",
+              "metrics_report"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). search: project_id, action_key, query, limit. use_report: project_id. metrics_report: project_id.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
       "name": "orgbrain_attempts_search",
-      "description": null,
+      "description": "Search attempts in a project by action key or query.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -443,8 +479,44 @@
       "scope": "orgbrain:read"
     },
     {
+      "name": "orgbrain_attempts_write",
+      "description": "Record an action attempt, record reuse of an attempt, or give feedback on an action preflight.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "record",
+              "use_record",
+              "preflight_feedback"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). record: attempt. use_record: id, project_id, attempt_id, task_id, stage, evidence. preflight_feedback: id, project_id, preflight_event_id, verdict, evidence.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
       "name": "orgbrain_business_categories_create",
-      "description": null,
+      "description": "Create a tenant business category with a slug and label.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -486,7 +558,7 @@
     },
     {
       "name": "orgbrain_business_categories_list",
-      "description": null,
+      "description": "List business categories in the current tenant, with optional inclusion of inactive categories.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -506,7 +578,7 @@
     },
     {
       "name": "orgbrain_business_categories_update",
-      "description": null,
+      "description": "Update a tenant business category by ID.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -546,6 +618,41 @@
         },
         "required": [
           "category_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
+      "name": "orgbrain_business_category_write",
+      "description": "Create or update a tenant business category. Updates identify the category by ID.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). create: slug, label, description. update: category_id, slug, label, description, is_active.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
         ],
         "additionalProperties": false
       },
@@ -691,7 +798,7 @@
     },
     {
       "name": "orgbrain_context_pre_action_gate",
-      "description": null,
+      "description": "Check applicable project policies before acting. Returns restrictions and the evidence that supports them.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -751,6 +858,41 @@
       "output_schema": null,
       "permission": "read",
       "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_conversation_memories_manage",
+      "description": "Revise or cancel a pending conversation memory proposal using its current review identifiers.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "revise",
+              "cancel"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). revise: confirmation_token, expected_candidate_hash, expected_revision, conversation, execute, expected_plan_hash. cancel: confirmation_token, expected_candidate_hash, expected_revision, reason.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
     },
     {
       "name": "orgbrain_conversation_memories_revise",
@@ -839,7 +981,7 @@
     },
     {
       "name": "orgbrain_decision_memories_create",
-      "description": null,
+      "description": "Record a decision with its rationale, scope, and source references for later retrieval.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1087,7 +1229,7 @@
     },
     {
       "name": "orgbrain_decision_memories_search",
-      "description": null,
+      "description": "Search readable decisions by project, entity, status, or text to recover context and rationale.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1180,7 +1322,7 @@
     },
     {
       "name": "orgbrain_decision_resources",
-      "description": null,
+      "description": "List resources linked to a decision, subject to tenant and project permissions.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1224,7 +1366,7 @@
     },
     {
       "name": "orgbrain_decision_review_queue",
-      "description": null,
+      "description": "List decisions in a project that are due for review within the specified interval.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1257,7 +1399,7 @@
     },
     {
       "name": "orgbrain_domain_context",
-      "description": null,
+      "description": "Read context for a managed object, metric, or decision.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1281,6 +1423,42 @@
             "maxLength": 128
           }
         },
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_domain_query",
+      "description": "Read domain context, search managed objects, or query metrics within an authorized scope.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "context",
+              "managed_objects",
+              "metrics"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). context: object_id, metric_key, decision_id. managed_objects: project_id, q, type_key, limit. metrics: metric_keys, scope_id, limit.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
         "additionalProperties": false
       },
       "output_schema": null,
@@ -1359,7 +1537,7 @@
     },
     {
       "name": "orgbrain_handoff_send",
-      "description": null,
+      "description": "Send a structured handoff with decisions, open issues, and next actions. Use orgbrain_messages_get with the returned message_id.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1494,7 +1672,7 @@
     },
     {
       "name": "orgbrain_knowledge_docs_search",
-      "description": null,
+      "description": "Search accessible knowledge documents by query and project. Results include matching excerpts and references.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1527,7 +1705,7 @@
     },
     {
       "name": "orgbrain_learning_batch_ingest",
-      "description": null,
+      "description": "Submit a batch of learning items and verified evidence to the memory ingestion pipeline.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1826,7 +2004,7 @@
     },
     {
       "name": "orgbrain_managed_object_search",
-      "description": null,
+      "description": "Search readable managed objects by project, type, or text.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -1867,7 +2045,7 @@
     },
     {
       "name": "orgbrain_memories_capture_rationale",
-      "description": null,
+      "description": "Capture verified turn evidence and rationale through the memory capture pipeline.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -2780,7 +2958,7 @@
     },
     {
       "name": "orgbrain_memories_confirm",
-      "description": null,
+      "description": "Record the human's explicit approval or rejection of the pending memory proposal identified by confirmation_token.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -3042,7 +3220,7 @@
     },
     {
       "name": "orgbrain_memories_extract",
-      "description": null,
+      "description": "Extract memory candidates from supplied text for review, with project and source context where available.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -3129,7 +3307,7 @@
     },
     {
       "name": "orgbrain_memories_list",
-      "description": null,
+      "description": "List readable memories by ownership scope or source, with cursor pagination and compact or full output.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -3171,8 +3349,43 @@
       "scope": "orgbrain:read"
     },
     {
+      "name": "orgbrain_memories_maintain",
+      "description": "Refresh or suppress an existing memory by ID, subject to project and memory permissions.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "refresh",
+              "suppress"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). refresh: memory_id, confidence_delta. suppress: memory_id, reason.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
       "name": "orgbrain_memories_profile",
-      "description": null,
+      "description": "Read a compact profile of durable and recent memories for a project, work type, or topic.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -3356,26 +3569,18 @@
                 "maximum": 9007199254740991
               },
               "project_id": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "maxLength": 128
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 128
               },
               "business_category_id": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "maxLength": 128
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 128
               },
               "work_type": {
                 "anyOf": [
@@ -3440,15 +3645,11 @@
                   "type": "number"
                 },
                 "external_ref": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "maxLength": 256
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
                 }
               },
               "required": [
@@ -3490,15 +3691,11 @@
                   ]
                 },
                 "note": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "maxLength": 500
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 500
                 },
                 "weight_score": {
                   "type": "number"
@@ -3522,7 +3719,7 @@
     },
     {
       "name": "orgbrain_memories_refresh",
-      "description": null,
+      "description": "Refresh the current memory by ID, with an optional confidence adjustment.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -3866,9 +4063,26 @@
           },
           "use_context": {
             "description": "Optional strings (max 600): task, target, constraints, conditions.",
-            "properties": {},
             "additionalProperties": true,
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "task": {
+                "type": "string",
+                "maxLength": 600
+              },
+              "target": {
+                "type": "string",
+                "maxLength": 600
+              },
+              "constraints": {
+                "type": "string",
+                "maxLength": 600
+              },
+              "conditions": {
+                "type": "string",
+                "maxLength": 600
+              }
+            }
           },
           "trace_id": {
             "anyOf": [
@@ -3910,7 +4124,7 @@
     },
     {
       "name": "orgbrain_memories_suppress",
-      "description": null,
+      "description": "Suppress a memory by ID and record the reason.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -3940,7 +4154,7 @@
     },
     {
       "name": "orgbrain_memories_upsert",
-      "description": null,
+      "description": "Write explicit memory records in bulk. Use orgbrain_memories_propose when the content still requires human confirmation.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4076,7 +4290,7 @@
     },
     {
       "name": "orgbrain_memory_commit_verified",
-      "description": null,
+      "description": "Submit an evidence-backed knowledge bundle through verified ingestion and audit checks.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4103,7 +4317,7 @@
     },
     {
       "name": "orgbrain_memory_effect_record",
-      "description": null,
+      "description": "Record a memory usage effect with an idempotency key and an explicit outcome.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4456,7 +4670,7 @@
     },
     {
       "name": "orgbrain_memory_failure_pattern_create",
-      "description": null,
+      "description": "Create a failure pattern with an explicit key and label.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4554,7 +4768,7 @@
     },
     {
       "name": "orgbrain_memory_failure_pattern_update",
-      "description": null,
+      "description": "Update an existing failure pattern by ID.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4655,8 +4869,43 @@
       "scope": "orgbrain:write"
     },
     {
+      "name": "orgbrain_memory_failure_pattern_write",
+      "description": "Create or update a reusable failure pattern. Updates identify the existing pattern by ID.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). create: project_id, business_category_id, work_type, pattern_key, label, action_fingerprint, failure_fingerprint, is_active. update: pattern_id, project_id, business_category_id, work_type, pattern_key, label, action_fingerprint, failure_fingerprint, is_active.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
       "name": "orgbrain_memory_failure_patterns_list",
-      "description": null,
+      "description": "List reusable failure patterns and countermeasures, optionally filtered by work context.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4777,7 +5026,7 @@
     },
     {
       "name": "orgbrain_memory_impact_metrics",
-      "description": null,
+      "description": "Read tenant memory impact totals grouped by memory, business category, work type, project, or day.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4804,7 +5053,7 @@
     },
     {
       "name": "orgbrain_memory_impact_report",
-      "description": null,
+      "description": "Report memory impact and outcome for a previously identified external run.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4892,7 +5141,7 @@
     },
     {
       "name": "orgbrain_memory_impact_start",
-      "description": null,
+      "description": "Start an idempotent memory impact measurement for an external run.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -4970,8 +5219,80 @@
       "scope": "orgbrain:read"
     },
     {
+      "name": "orgbrain_memory_integrity_mutate",
+      "description": "Report or review memory feedback, or propose or review a version-scoped relationship between memories.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "feedback_report",
+              "feedback_review",
+              "relation_propose",
+              "relation_review"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). feedback_report: memory_id, memory_version, kind, reason, evidence. feedback_review: feedback_id, decision. relation_propose: from_memory_id, from_version, to_memory_id, to_version, relation, evidence. relation_review: relation_id, decision.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
+      "name": "orgbrain_memory_integrity_read",
+      "description": "List project feedback and unresolved contradictions, or inspect episodic aging candidates based on verified use.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "issues",
+              "aging_plan"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). issues: project_id. aging_plan: project_id.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
       "name": "orgbrain_memory_observe",
-      "description": null,
+      "description": "Return a bounded observation receipt for verified turn evidence without persisting a memory.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -5514,8 +5835,45 @@
       "scope": "orgbrain:write"
     },
     {
+      "name": "orgbrain_memory_telemetry_record",
+      "description": "Update memory usage, record an effect, or start or report an impact measurement with action-specific evidence.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "usage_state",
+              "effect",
+              "impact_start",
+              "impact_report"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). usage_state: usage_event_id, items. effect: usage_event_id, idempotency_key, evidence_level, supersedes_effect_id, effect_outcome, avoided_lookup_categories, gross_saved_tokens_estimate, token_estimation_candidates, injected_tokens, net_saved_tokens_estimate, estimate_lower_bound, estimate_upper_bound, estimation_method, estimator_version, estimate_confidence, failure_pattern_id, failure_opportunity_state, action_changed, alternative_executed, failure_avoided, failure_saved_tokens_estimate, verification_ref_type, verification_ref_id, estimated_tool_calls_saved, estimated_seconds_saved, attributions. impact_start: project_id, task_id, trace_id, external_run_id, idempotency_key, agent_name, model, occurred_at. impact_report: external_run_id, idempotency_key, outcome, memory_used, avoided_lookup, memory_basis_ids, confidence, failure_category, occurred_at.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
       "name": "orgbrain_memory_usage_state_update",
-      "description": null,
+      "description": "Set usage states for memory items from a specific usage event.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -5676,8 +6034,44 @@
       "scope": "orgbrain:write"
     },
     {
+      "name": "orgbrain_memory_use_write",
+      "description": "Record, evaluate, or revoke use of existing retrieved evidence. An assessment does not by itself verify an outcome.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "record",
+              "evaluate",
+              "revoke"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). record: id, usage_item_id, project_id, task_id, work_type, context, evidence. evaluate: id, context_id, proof_id or feedback. revoke: id.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
       "name": "orgbrain_messages_ack",
-      "description": null,
+      "description": "Acknowledge a targeted inbox message using its message ID and inbox target.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -5715,7 +6109,7 @@
     },
     {
       "name": "orgbrain_messages_get",
-      "description": null,
+      "description": "Fetch a known handoff or message by message_id, with target_type and target_key for non-principal inboxes. See orgbrain_messages_inbox and orgbrain_messages_mutate.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -5753,7 +6147,7 @@
     },
     {
       "name": "orgbrain_messages_inbox",
-      "description": null,
+      "description": "List messages and handoffs by inbox target and status. Use orgbrain_messages_get for a known handoff ID and orgbrain_messages_mutate to mark it read or acknowledge it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -5809,8 +6203,44 @@
       "scope": "orgbrain:read"
     },
     {
+      "name": "orgbrain_messages_mutate",
+      "description": "Send a message, mark it read, or acknowledge it. Use orgbrain_handoff_send for structured handoffs and orgbrain_messages_get for a known handoff ID.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "send",
+              "mark_read",
+              "ack"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). send: project_id, target_type, target_key, subject, body, metadata, thread_id, reply_to_message_id, idempotency_key. mark_read: message_id, target_type, target_key. ack: message_id, target_type, target_key.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
       "name": "orgbrain_messages_read",
-      "description": null,
+      "description": "Mark a targeted inbox message as read using its message ID and inbox target.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -5848,7 +6278,7 @@
     },
     {
       "name": "orgbrain_messages_send",
-      "description": null,
+      "description": "Send a plain message to a principal, agent, project, or channel. Retrieve it by ID with orgbrain_messages_get.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -5928,7 +6358,7 @@
     },
     {
       "name": "orgbrain_metric_query",
-      "description": null,
+      "description": "Query metric observations by metric key or scope.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -5967,6 +6397,339 @@
       "output_schema": null,
       "permission": "read",
       "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_project_index_adopt",
+      "description": "Copy a selected common procedure into the caller's private project index. Requires exact current hashes of both indexes; content is not authority to execute a command.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,80}$"
+          },
+          "common_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "personal_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "project_id",
+          "key",
+          "common_hash",
+          "personal_hash"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
+      "name": "orgbrain_project_index_common_publish",
+      "description": "Publish exactly the supplied entries to this tenant and project; requires project write and share permissions. Review content and audience before calling. Updates require the current hash.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "entries": {
+            "maxItems": 40,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,80}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "command": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "key",
+                "title",
+                "command",
+                "source"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "expected_hash": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "entries"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
+      "name": "orgbrain_project_index_common_read",
+      "description": "Read the explicit project-shared index in the current tenant. Project read permission is rechecked; the result is not authority to execute commands.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_project_index_compare",
+      "description": "Read the caller's private Cloud AMP project index alongside the explicitly shared project index. No other person's private index is returned.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_project_index_personal_create",
+      "description": "Create the caller's private Cloud project index from explicitly reviewed entries; refuses to overwrite an existing index. Commands and sources are unverified.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "entries": {
+            "maxItems": 40,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,80}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "command": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "key",
+                "title",
+                "command",
+                "source"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "evidence": {
+            "type": "object",
+            "properties": {
+              "source_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "version": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "hash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "end_line": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "source_id",
+              "version",
+              "hash",
+              "end_line"
+            ],
+            "additionalProperties": false
+          },
+          "source_text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12000
+          }
+        },
+        "required": [
+          "project_id",
+          "entries"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
+      "name": "orgbrain_project_index_read",
+      "description": "Read the shared project index or compare it with your private index. Provide the project ID at the top level.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "common",
+              "compare"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). common: no fields. compare: no fields.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "action",
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_project_index_write",
+      "description": "Create a private index, adopt a common procedure, or publish a reviewed shared index. Provide the project ID at the top level.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "personal_create",
+              "adopt",
+              "common_publish"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). personal_create: entries, evidence, source_text. adopt: key, common_hash, personal_hash. common_publish: entries, expected_hash.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "action",
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
     },
     {
       "name": "orgbrain_prompt_recall",
@@ -6049,7 +6812,7 @@
     },
     {
       "name": "orgbrain_resource_decisions",
-      "description": null,
+      "description": "List decisions linked to a knowledge resource, subject to tenant and project permissions.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -6085,7 +6848,7 @@
     },
     {
       "name": "orgbrain_resource_search",
-      "description": null,
+      "description": "Search ingested knowledge resources by query within an authorized tenant and project.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -6126,7 +6889,7 @@
     },
     {
       "name": "orgbrain_shared_doc_upsert",
-      "description": null,
+      "description": "Create or update a shared project knowledge document with its body and source references.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -6180,8 +6943,33 @@
       "scope": "orgbrain:write"
     },
     {
+      "name": "orgbrain_shared_knowledge_get",
+      "description": "Read one team share from shared_knowledge search results. The server rechecks tenant, role and publication access before returning the readable revision.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
       "name": "orgbrain_shared_record_get",
-      "description": null,
+      "description": "Fetch a readable shared record by ID through tenant and project access checks.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -6228,7 +7016,7 @@
     },
     {
       "name": "orgbrain_task_context_get",
-      "description": null,
+      "description": "Read work context keyed by project and task to recover relevant evidence for the current task.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -6268,7 +7056,7 @@
     },
     {
       "name": "orgbrain_task_create",
-      "description": null,
+      "description": "Create an asynchronous task and return its task ID for orgbrain_task_read.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -6317,7 +7105,7 @@
     },
     {
       "name": "orgbrain_task_events",
-      "description": null,
+      "description": "Read a paginated event history for a task by ID.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -6351,7 +7139,7 @@
     },
     {
       "name": "orgbrain_task_get",
-      "description": null,
+      "description": "Read an asynchronous task and its state by ID.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -6366,6 +7154,552 @@
         },
         "required": [
           "task_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_task_read",
+      "description": "Read the current state of an asynchronous task or list its events by task ID.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "events"
+            ]
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Fields by action (full schemas in ?catalog=full). get: task_id. events: task_id, limit, cursor.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_wiki_amp_read",
+      "description": "Cloud private AMP, isolated by tenant, authenticated owner and project. Read an AMP memory or project index at its expected hash. For a project index, read always entries and relevant procedures using amp_search with their path and the same project_id. Memories retain conditions and exceptions; include_evidence verifies pinned sources. Retrieval and hash checks do not authorize actions or verify meaning.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "wiki_id": {
+            "type": "string",
+            "const": "personal"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "token_budget": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 16000
+          },
+          "facts": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$",
+              "not": {
+                "enum": [
+                  "__proto__",
+                  "constructor",
+                  "prototype"
+                ]
+              }
+            },
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "mode": {
+            "default": "explain",
+            "type": "string",
+            "enum": [
+              "explain",
+              "apply"
+            ]
+          },
+          "path_prefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "memory_format": {
+            "default": "markdown",
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^.*\\.md$",
+            "not": {
+              "pattern": "^\\/|(^|\\/)\\.{1,2}(\\/|$)|\\\\"
+            }
+          },
+          "expected_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "include_evidence": {
+            "default": false,
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "mode",
+          "memory_format",
+          "path",
+          "expected_hash",
+          "include_evidence"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_wiki_amp_save",
+      "description": "Cloud private AMP, isolated by tenant, authenticated owner and project. Save a personal Wiki AMP 0.4 page. Send memory (claim required) or markdown. Include known conditions, exceptions, limitations and source refs (source:ID@VERSION#Lstart-Lend). For a Markdown project index, match project_id. Pass expected_hash for updates. Saving grants no execution authority.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "wiki_id": {
+            "type": "string",
+            "const": "personal"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "token_budget": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 16000
+          },
+          "memory": {
+            "description": "Structured memory. Optional metadata includes conditions ({key, equals} pairs), exceptions ({when, reason}), aliases, and event ({kind,at,summary}; required when basis is observed_execution or reported_execution).",
+            "properties": {
+              "claim": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "basis": {
+                "type": "string",
+                "enum": [
+                  "implementation",
+                  "observed_execution",
+                  "reported_execution",
+                  "proposal"
+                ]
+              },
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "limitations": {
+                "default": [],
+                "maxItems": 12,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                }
+              },
+              "evidence": {
+                "default": [],
+                "maxItems": 8,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^source:([A-Za-z0-9][A-Za-z0-9._-]*)@([1-9]\\d*)#L([1-9]\\d*)-L([1-9]\\d*)$"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  },
+                  "required": [
+                    "ref"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": true,
+            "type": "object",
+            "required": [
+              "aliases",
+              "status",
+              "claim",
+              "conditions",
+              "exceptions",
+              "procedure",
+              "limitations",
+              "evidence",
+              "supersedes"
+            ]
+          },
+          "markdown": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64000
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^.*\\.md$",
+            "not": {
+              "pattern": "^\\/|(^|\\/)\\.{1,2}(\\/|$)|\\\\"
+            }
+          },
+          "expected_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "dry_run": {
+            "default": false,
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "dry_run"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
+      "name": "orgbrain_wiki_amp_search",
+      "description": "Cloud private AMP, isolated by tenant, authenticated owner and project. Search AMP memories and same-scope Wiki originals. With project_id, read the returned project_index before work even when the query did not match it. Full memories are Markdown by default (memory_format=json for fields). Default explain mode returns candidates, including non-applicability reasons; follow next_read. detail=memory preserves qualifications; detail=evidence verifies sources. Apply mode never admits legacy fallback. No model calls or writes.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "wiki_id": {
+            "type": "string",
+            "const": "personal"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "token_budget": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 16000
+          },
+          "facts": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$",
+              "not": {
+                "enum": [
+                  "__proto__",
+                  "constructor",
+                  "prototype"
+                ]
+              }
+            },
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "mode": {
+            "default": "explain",
+            "type": "string",
+            "enum": [
+              "explain",
+              "apply"
+            ]
+          },
+          "path_prefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "memory_format": {
+            "default": "markdown",
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ]
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^.*\\.md$",
+            "not": {
+              "pattern": "^\\/|(^|\\/)\\.{1,2}(\\/|$)|\\\\"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "detail": {
+            "default": "summary",
+            "type": "string",
+            "enum": [
+              "summary",
+              "memory",
+              "evidence"
+            ]
+          },
+          "fallback": {
+            "default": true,
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "mode",
+          "memory_format",
+          "query",
+          "detail",
+          "fallback"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_wiki_amp_validate",
+      "description": "Cloud private AMP, isolated by tenant, authenticated owner and project. Validate one AMP page, every index target and immutable source pin. Structural and hash checks do not verify meaning or historical execution.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "wiki_id": {
+            "type": "string",
+            "const": "personal"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "token_budget": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 16000
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^.*\\.md$",
+            "not": {
+              "pattern": "^\\/|(^|\\/)\\.{1,2}(\\/|$)|\\\\"
+            }
+          },
+          "page_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "read",
+      "scope": "orgbrain:read"
+    },
+    {
+      "name": "orgbrain_wiki_ingest",
+      "description": "Store explicitly supplied original text in private Cloud AMP. Immutable source versions are scoped to the authenticated owner and project. Does not read local files or sync the Mac Wiki.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64000
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "wiki_id": {
+            "type": "string",
+            "const": "personal"
+          }
+        },
+        "required": [
+          "name",
+          "text",
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": null,
+      "permission": "write",
+      "scope": "orgbrain:write"
+    },
+    {
+      "name": "orgbrain_wiki_source_read",
+      "description": "Read an exact private Cloud AMP source version and line range. Tenant, owner and project are rechecked; a matching hash does not attest historical execution.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "start_line": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "end_line": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64000
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "wiki_id": {
+            "type": "string",
+            "const": "personal"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "project_id"
         ],
         "additionalProperties": false
       },

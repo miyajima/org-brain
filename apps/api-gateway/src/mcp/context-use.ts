@@ -8,10 +8,10 @@ import { enrichContext, preActionDecisionGate } from "../context-engine-service"
 import { recordMemoryEffect, updateMemoryUsageStates } from "../memory-effect-service";
 import { getDomainRecall } from "../domain-recall-service";
 import type { OrgBrainMcpTools } from "../mcp";
-import { contextEnrichInputShape, toContent, registerTool, normalizeTenant } from "./common";
+import { contextEnrichInputShape, toContent, normalizeTenant } from "./common";
 
 export function registerContextUse(tools: OrgBrainMcpTools) {
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_context_enrich",
       contextEnrichInputShape,
       async ({ tenant_id, user_id, agent_id, ...payload }) => {
@@ -62,7 +62,7 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
       }, "read"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_context_pre_action_gate",
       {
         tenant_id: z.string().optional(),
@@ -87,7 +87,7 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
     );
 
   for (const [name,operation] of Object.entries({orgbrain_memory_use_context_record:"record",orgbrain_memory_use_history:"history",orgbrain_memory_use_evaluate:"evaluate",orgbrain_memory_use_revoke:"revoke"})) {
-      registerTool(tools.server,name,{tenant_id:z.string().optional(),payload:z.record(z.string(),z.unknown())},async({tenant_id,payload})=>{
+      tools.catalog.add(name,{tenant_id:z.string().optional(),payload:z.record(z.string(),z.unknown())},async({tenant_id,payload})=>{
         const tenant=normalizeTenant(tenant_id,tools.props);
         let projectId=typeof payload.project_id==='string'?payload.project_id:undefined;
         if(operation==='evaluate'||operation==='revoke') {
@@ -102,7 +102,7 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
       }, (operation === "history" ? "read" : "write"));
     }
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memory_usage_state_update",
       {
         tenant_id: z.string().optional(),
@@ -124,7 +124,7 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server, 
+  tools.catalog.add(
       "orgbrain_memory_effect_record",
       {
         tenant_id: z.string().optional(),
@@ -179,7 +179,7 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
       }, "write"
     );
 
-  registerTool(tools.server,
+  tools.catalog.add(
       "orgbrain_prompt_recall",
       {
         tenant_id: z.string().optional(),
