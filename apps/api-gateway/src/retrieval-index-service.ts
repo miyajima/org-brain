@@ -81,7 +81,10 @@ export class CloudflareVectorRetrievalIndex implements RetrievalIndex {
     return extractEmbeddings(output);
   }
 
-  async upsert(documents: RetrievalIndexDocument[]): Promise<void> {
+  async upsert(
+    documents: RetrievalIndexDocument[],
+    beforeWrite?: (ids: string[]) => Promise<void>
+  ): Promise<void> {
     const batches: RetrievalIndexDocument[][] = [];
     for (let offset = 0; offset < documents.length; offset += BATCH_SIZE) {
       batches.push(documents.slice(offset, offset + BATCH_SIZE));
@@ -104,6 +107,7 @@ export class CloudflareVectorRetrievalIndex implements RetrievalIndex {
             updated_at: document.updated_at
           }
         }));
+        await beforeWrite?.(vectors.map(({ id }) => id));
         await this.index.upsert(vectors);
       }
     };
@@ -114,8 +118,9 @@ export class CloudflareVectorRetrievalIndex implements RetrievalIndex {
     if (failure) throw failure.reason;
   }
 
-  async remove(_tenantId: string, ids: string[]): Promise<void> {
+  async remove(_tenantId: string, ids: string[], beforeWrite?: () => Promise<void>): Promise<void> {
     for (let offset = 0; offset < ids.length; offset += DELETE_BATCH_SIZE) {
+      await beforeWrite?.();
       await this.index.deleteByIds(ids.slice(offset, offset + DELETE_BATCH_SIZE));
     }
   }
@@ -157,7 +162,7 @@ export function getV3SemanticRetrievalIndex(env: Env): RetrievalIndex | null {
   return new CloudflareVectorRetrievalIndexV3(env.AI, env.MEMORY_VECTOR_INDEX_V3);
 }
 
-export function getV4SemanticRetrievalIndex(env: Env): RetrievalIndex | null {
+export function getV4SemanticRetrievalIndex(env: Env): CloudflareVectorRetrievalIndexV3 | null {
   if (!env.AI || !env.MEMORY_VECTOR_INDEX_V3) return null;
   return new CloudflareVectorRetrievalIndexV3(
     env.AI,
@@ -834,6 +839,37 @@ async function claimV4Repair(env: Env, tenantId: string, memoryId: string) {
   };
 }
 
+async function writeV4RepairVectors(
+  env: Env,
+  index: CloudflareVectorRetrievalIndexV3,
+  lease: Awaited<ReturnType<typeof claimV4Repair>>,
+  tenantId: string,
+  memoryId: string,
+  documents: RetrievalIndexDocument[]
+) {
+  const submitted = new Set<string>();
+  try {
+    await index.upsert(documents, async (ids) => {
+      // Embedding can outlast ownership. Verify the lease immediately before
+      // each remote mutation, including later batches of the same memory.
+      await lease.refresh();
+      for (const id of ids) submitted.add(id);
+    });
+    await lease.refresh();
+  } catch (error) {
+    if (submitted.size > 0) {
+      // A mutation already in flight may have landed after a takeover.
+      // Remove only attempted IDs absent from the current D1 projection.
+      const current = await env.OPEN_BRAIN_DB.prepare(
+        "SELECT id FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
+      ).bind(tenantId, memoryId).all<{ id: string }>();
+      for (const { id } of current.results) submitted.delete(id);
+      await index.remove(tenantId, [...submitted]);
+    }
+    throw error;
+  }
+}
+
 export async function backfillV4RetrievalUnits(
   env: Env,
   options: import("@org-brain/contracts").RetrievalBackfillOptions
@@ -959,15 +995,16 @@ export async function backfillV4RetrievalUnits(
             "SELECT id FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
           ).bind(row.tenant_id, row.id).all<{ id: string }>();
           const newIds = new Set(units.map(({ id }) => id));
-          await repairIndex.remove(row.tenant_id, previous.results.map(({ id }) => id).filter((id) => !newIds.has(id)));
+          await repairIndex.remove(row.tenant_id,
+            previous.results.map(({ id }) => id).filter((id) => !newIds.has(id)), lease.refresh);
         }
         // Persist the new IDs before any vector upsert. A failed upsert leaves the
         // memory eligible for repair and supplies the IDs to clean up on retry.
+        await lease.refresh();
         await env.OPEN_BRAIN_DB.batch(statements);
         if (repairIndex) {
-          await lease.refresh();
-          await repairIndex.upsert(units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at })));
-          await lease.refresh();
+          await writeV4RepairVectors(env, repairIndex, lease, row.tenant_id, row.id,
+            units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at })));
           const readyIds = units.filter((unit) => unit.extraction_state === "ready").map(({ id }) => id);
           if (readyIds.length > 0) {
             await env.OPEN_BRAIN_DB.prepare(

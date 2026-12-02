@@ -11,18 +11,26 @@ import {
 } from "../src/retrieval-index-service";
 
 describe("targeted v4 repair over the operations API", () => {
-  it.each(["none", "d1", "vectorize", "overlap", "expired lease"])(
+  it.each(["none", "d1", "vectorize", "overlap", "expired lease", "expires during embedding", "expires during upsert"])(
     "repairs only eligible memories and preserves the checkpoint (transient failure: %s)", async (failure) => {
     const { env, sql } = memoryD1Fixture();
     let attempts = 0;
     let vectorWrites = 0;
+    let embeddings = 0;
     let fail = failure === "d1" || failure === "vectorize";
     let unblockVectorize!: () => void;
     let vectorizeStarted!: () => void;
     const blocked = new Promise<void>((resolve) => { unblockVectorize = resolve; });
     const started = new Promise<void>((resolve) => { vectorizeStarted = resolve; });
     const run = vi.fn(async (model: string, input: { text?: string[] }) => {
-      if (model === EMBEDDING_MODEL_V3) return { data: input.text?.map(() => [0.1, 0.2, 0.3]) };
+      if (model === EMBEDDING_MODEL_V3) {
+        embeddings += 1;
+        if (failure === "expires during embedding" && embeddings === 1) {
+          vectorizeStarted();
+          await blocked;
+        }
+        return { data: input.text?.map(() => [0.1, 0.2, 0.3]) };
+      }
       attempts += 1;
       return { response: { synopsis: "A checksum is required.", units: [{
         text: attempts === 1 ? "Rollback requires a checksum." : "Check the checksum before rollback.", unit_type: "atomic"
@@ -31,7 +39,7 @@ describe("targeted v4 repair over the operations API", () => {
     const vectors = new Set(["old-degraded", "still-ready"]);
     const upsert = vi.fn(async (documents: Array<{ id: string }>) => {
       vectorWrites += 1;
-      if (failure === "overlap" && vectorWrites === 1) {
+      if ((failure === "overlap" || failure === "expires during upsert") && vectorWrites === 1) {
         vectorizeStarted();
         await blocked;
       }
@@ -66,6 +74,9 @@ describe("targeted v4 repair over the operations API", () => {
       headers: { "x-api-key": "fixture-key", "content-type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {})
     }), env, { waitUntil() {} } as unknown as ExecutionContext);
+    const now = Date.now.bind(Date);
+    let timeShift = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + timeShift);
     try {
       for (const [id, project, state, deleted] of [
         ["a-unprojected", "repair", "active", null], ["b-degraded", "repair", "active", null],
@@ -100,7 +111,20 @@ describe("targeted v4 repair over the operations API", () => {
           (tenant_id, memory_id, lease_id, lease_expires_at) VALUES('default','a-unprojected','crashed',1)`).run();
       }
       const firstRequest = http(endpoint, { ...body, cursor: "", limit: 1 });
-      if (failure === "overlap") {
+      let batch: Response;
+      if (failure.startsWith("expires during")) {
+        try {
+          await started;
+          const lease = sql.prepare("SELECT lease_expires_at FROM retrieval_projection_v4_repair_leases WHERE memory_id = 'a-unprojected'").get();
+          timeShift = lease.lease_expires_at - now() + 1;
+          batch = await http(endpoint, { ...body, cursor: "", limit: 1 });
+        } finally {
+          unblockVectorize();
+          const expired = await firstRequest;
+          expect(expired.status).toBe(409);
+          expect(await expired.json()).toMatchObject({ error: { code: "retrieval_repair_lease_expired" } });
+        }
+      } else if (failure === "overlap") {
         try {
           await started;
           const duplicate = await http(endpoint, { ...body, cursor: "", limit: 1 });
@@ -108,10 +132,11 @@ describe("targeted v4 repair over the operations API", () => {
           expect(await duplicate.json()).toMatchObject({ error: { code: "retrieval_repair_in_progress" } });
         } finally {
           unblockVectorize();
-          await firstRequest;
+          batch = await firstRequest;
         }
+      } else {
+        batch = await firstRequest;
       }
-      const batch = await firstRequest;
       const first = await batch.json();
       expect(batch.status, JSON.stringify(first)).toBe(200);
       expect(first).toMatchObject({ data: { processed_memories: 1, next_cursor: "a-unprojected", done: false } });
@@ -125,13 +150,14 @@ describe("targeted v4 repair over the operations API", () => {
           unit.extractor === "workers-ai" && unit.extraction_state === "ready")).toBe(true);
       expect(sql.prepare("SELECT COUNT(*) AS n FROM memory_retrieval_units_v4_fts WHERE memory_id = 'b-degraded'").get()?.n)
         .toBeGreaterThan(0);
-      expect(upsert).toHaveBeenCalledTimes(failure === "vectorize" ? 3 : 2);
+      expect(upsert).toHaveBeenCalledTimes(failure === "vectorize" || failure === "expires during upsert" ? 3 : 2);
       expect(deleteByIds).toHaveBeenCalledWith(["old-degraded"]);
       expect([...vectors].sort()).toEqual(units.map((unit: { id: string }) => unit.id).sort());
       expect(sql.prepare("SELECT COUNT(*) AS n FROM retrieval_projection_v4_repair_leases").get()?.n).toBe(0);
       expect(sql.prepare("SELECT cursor FROM retrieval_projection_v4_backfills WHERE project_id = 'repair'").get()?.cursor)
         .toBe("old-checkpoint");
     } finally {
+      clock.mockRestore();
       sql.close();
     }
   });
