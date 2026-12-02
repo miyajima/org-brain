@@ -4,7 +4,7 @@ import { memoryCaptureDefinitions, callMemoryCapture } from "./lib/mcp/memory-ca
 import { contextUseDefinitions, callContextUse } from "./lib/mcp/context-use.mjs";
 import { knowledgeDefinitions, callKnowledge } from "./lib/mcp/knowledge.mjs";
 import { operationsDefinitions, callOperations } from "./lib/mcp/operations.mjs";
-
+import { createConsolidatedCatalog, resolveConsolidatedCall } from "./lib/mcp/consolidated.mjs";
 
 import { WIKI_TOOLS, enabledWikiTools, callWikiTool } from "./lib/wiki-mcp.mjs";
 import { wikiStatusSync } from "./lib/wiki-service.mjs";
@@ -31,26 +31,37 @@ const ORGBRAIN_TOOL_PRESENTATION = Object.freeze({
   })
 });
 
-const TOOL_DEFINITIONS = [...memoryReadDefinitions, ...memoryCaptureDefinitions, ...contextUseDefinitions, ...knowledgeDefinitions, ...operationsDefinitions];
+const LEGACY_TOOL_DEFINITIONS = [...memoryReadDefinitions, ...memoryCaptureDefinitions, ...contextUseDefinitions, ...knowledgeDefinitions, ...operationsDefinitions];
+const consolidatedCatalog = createConsolidatedCatalog(LEGACY_TOOL_DEFINITIONS);
+const TOOL_DEFINITIONS = [...LEGACY_TOOL_DEFINITIONS, ...consolidatedCatalog.definitions];
 
 export const LOCAL_MCP_TOOL_PROFILES = Object.freeze({
   default: null,
+  full: null,
   "answer-ux-readonly": Object.freeze([
     "orgbrain_context_enrich",
     "orgbrain_domain_context"
   ])
 });
 
-function toolDefinitionsForProfile(profile = "default") {
+function toolDefinitionsForProfile(profile = "default", { listed = false } = {}) {
   if (!Object.hasOwn(LOCAL_MCP_TOOL_PROFILES, profile)) {
     throw new Error(`unknown MCP tool profile: ${profile}`);
   }
   const allowed = LOCAL_MCP_TOOL_PROFILES[profile];
-  if (allowed === null) return TOOL_DEFINITIONS;
+  if (allowed === null) {
+    return listed && profile === "default"
+      ? TOOL_DEFINITIONS.filter(({ name }) => !consolidatedCatalog.aliases.has(name))
+      : TOOL_DEFINITIONS;
+  }
   const allowedSet = new Set(allowed);
   const definitions = TOOL_DEFINITIONS.filter((definition) => allowedSet.has(definition.name));
   if (definitions.length !== allowed.length) throw new Error(`incomplete MCP tool profile: ${profile}`);
   return definitions;
+}
+
+function listedToolDefinitions(profile) {
+  return [...toolDefinitionsForProfile(profile, { listed: true }), ...enabledWikiTools(profile)];
 }
 
 function content(value) {
@@ -59,6 +70,8 @@ function content(value) {
 
 
 async function callTool(store, name, input, toolProfile = "default") {
+  const actions = consolidatedCatalog.routes.get(name);
+  if (actions) ({ name, input } = await resolveConsolidatedCall(actions, input));
   if (WIKI_TOOLS.some((tool) => tool.name === name)) return callWikiTool(store, name, input);
   if (memoryReadDefinitions.some((definition) => definition.name === name)) return callMemoryRead(store, name, input, toolProfile);
   if (memoryCaptureDefinitions.some((definition) => definition.name === name)) return callMemoryCapture(store, name, input, toolProfile);
@@ -128,7 +141,7 @@ function profileToolResult(toolProfile, name, result) {
 
 export async function handleLocalMcpRequest(store, request, options = {}) {
   const toolProfile = options.toolProfile ?? "default";
-  const definitions = [...toolDefinitionsForProfile(toolProfile), ...enabledWikiTools(toolProfile)];
+  const definitions = toolDefinitionsForProfile(toolProfile);
   if (request.method === "initialize") {
     throw Object.assign(new Error(`unsupported protocol version; use ${LOCAL_MCP_PROTOCOL_VERSION}`), { code: -32001 });
   }
@@ -136,13 +149,14 @@ export async function handleLocalMcpRequest(store, request, options = {}) {
   if (request.method === "server/discover") {
     return { supportedVersions: [LOCAL_MCP_PROTOCOL_VERSION], ttlMs: 300_000, cacheScope: "private" };
   }
-  if (request.method === "tools/list") return { tools: definitions };
+  if (request.method === "tools/list") return { tools: listedToolDefinitions(toolProfile) };
   if (request.method === "tools/call") {
     const name = request.params?.name;
     if (WIKI_TOOLS.some((tool) => tool.name === name) && !wikiStatusSync().enabled) {
       return { content: content({ error: "feature_disabled" }), isError: true };
     }
-    if (!definitions.some((definition) => definition.name === name)) {
+    if (!definitions.some((definition) => definition.name === name)
+      && !enabledWikiTools(toolProfile).some((definition) => definition.name === name)) {
       throw Object.assign(new Error(`tool not available in active profile: ${name}`), { code: -32601 });
     }
     const input = request.params?.arguments || {};
@@ -163,7 +177,8 @@ export function createLocalMcpServer(store, {
   protocolVersion = LOCAL_MCP_PROTOCOL_VERSION,
   toolProfile = "default"
 } = {}) {
-  const definitions = [...toolDefinitionsForProfile(toolProfile), ...(toolProfile === "default" ? WIKI_TOOLS : [])];
+  const wikiProfile = LOCAL_MCP_TOOL_PROFILES[toolProfile] === null;
+  const definitions = [...toolDefinitionsForProfile(toolProfile), ...(wikiProfile ? WIKI_TOOLS : [])];
   const server = new McpServer(
     { name: "OrgBrain Local", version: "0.1.0" },
     {
@@ -171,7 +186,7 @@ export function createLocalMcpServer(store, {
       supportedProtocolVersions: [protocolVersion],
       cacheHints: {
         "server/discover": { ttlMs: 300_000, cacheScope: "private" },
-        "tools/list": { ttlMs: toolProfile === "default" ? 0 : 300_000, cacheScope: "private" }
+        "tools/list": { ttlMs: wikiProfile ? 0 : 300_000, cacheScope: "private" }
       }
     }
   );
@@ -196,10 +211,10 @@ export function createLocalMcpServer(store, {
       }
     );
   }
-  if (toolProfile === "default") {
+  if (wikiProfile) {
     // Keep handlers available for stale connections; gate visibility separately.
     server.server.setRequestHandler("tools/list", () => ({
-      tools: [...toolDefinitionsForProfile(toolProfile), ...enabledWikiTools(toolProfile)]
+      tools: listedToolDefinitions(toolProfile)
         .map((definition) => ({ ...definition, ...ORGBRAIN_TOOL_PRESENTATION }))
     }));
     let previous = enabledWikiTools(toolProfile).length > 0;

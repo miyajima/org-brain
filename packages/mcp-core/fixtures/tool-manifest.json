@@ -7325,7 +7325,7 @@
             "maximum": 16000
           },
           "memory": {
-            "description": "Structured memory. Optional metadata includes conditions ({key, equals} pairs), exceptions ({when, reason}), aliases, and event ({kind,at,summary}; required when basis is observed_execution or reported_execution).",
+            "description": "Structured memory. Optional metadata includes conditions ({key, equals} pairs), exceptions ({when, reason}), aliases, and event ({date,environment,outcome}; required when basis is observed_execution or reported_execution).",
             "properties": {
               "claim": {
                 "type": "string",

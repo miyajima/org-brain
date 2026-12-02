@@ -148,7 +148,7 @@ describe("interactive MCP catalog", () => {
     expect(search?.parameters).not.toHaveProperty("properties.use_context.properties");
     expect(cached.find(tool => tool.name === "orgbrain_wiki_amp_save")?.parameters).toMatchObject({
       properties: { memory: { description: expect.stringContaining(
-        "event ({kind,at,summary}; required when basis is observed_execution or reported_execution)"
+        "event ({date,environment,outcome}; required when basis is observed_execution or reported_execution)"
       ) } }
     });
     for (const tool of cached) {

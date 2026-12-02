@@ -157,8 +157,8 @@ test("Local MCP advertises all Domain Recall read and feedback tools", async () 
   try {
     const tools = (await handleLocalMcpRequest(ctx.store, { method: "tools/list" })).tools;
     const names = tools.map((tool) => tool.name);
-    for (const name of ["orgbrain_context_enrich", "orgbrain_domain_context", "orgbrain_managed_object_search", "orgbrain_metric_query", "orgbrain_domain_recall_feedback"]) assert.ok(names.includes(name));
-    assert.match(tools.find((tool) => tool.name === "orgbrain_domain_context").description, /Cite the trace/u);
+    for (const name of ["orgbrain_context_enrich", "orgbrain_domain_query", "orgbrain_domain_recall_feedback"]) assert.ok(names.includes(name));
+    assert.match(tools.find((tool) => tool.name === "orgbrain_domain_query").description, /Cite the trace/u);
     assert.match(tools.find((tool) => tool.name === "orgbrain_domain_recall_feedback").description, /範囲が違う/u);
   } finally { await ctx.cleanup(); }
 });

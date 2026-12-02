@@ -1241,7 +1241,8 @@ test("local MCP exposes capture and search over the same MemoryStore", async () 
     const contextTool = tools.tools.find((tool) => tool.name === "orgbrain_context_enrich");
     assert.equal(contextTool.inputSchema.properties.minimum_total_score.minimum, 0);
     assert.equal(contextTool.inputSchema.properties.task_id.maxLength, 128);
-    const effectTool = tools.tools.find((tool) => tool.name === "orgbrain_memory_effect_record");
+    const full = await handleLocalMcpRequest(store, { method: "tools/list" }, { toolProfile: "full" });
+    const effectTool = full.tools.find((tool) => tool.name === "orgbrain_memory_effect_record");
     assert.equal(effectTool.inputSchema.properties.verification_ref_type.maxLength, 128);
     assert.equal(effectTool.inputSchema.properties.verification_ref_id.maxLength, 500);
     const captured = await handleLocalMcpRequest(store, {

@@ -184,7 +184,7 @@ export const WIKI_TOOLS = [
 })).concat(AMP_TOOLS);
 export function enabledWikiTools(profile) {
   try {
-    return profile === "default" && wikiStatusSync().enabled ? WIKI_TOOLS : [];
+    return (profile === "default" || profile === "full") && wikiStatusSync().enabled ? WIKI_TOOLS : [];
   } catch {
     return [];
   }
