@@ -19,12 +19,16 @@ const BATCH_SIZE = 16;
 const DELETE_BATCH_SIZE = 100;
 const UPSERT_CONCURRENCY = 3;
 const V4_REPAIR_LEASE_MS = 10 * 60_000;
+const V4_PROJECTION_NEEDS_REPAIR = `(
+  NOT EXISTS (SELECT 1 FROM memory_retrieval_units_v4 u
+    WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id)
+  OR EXISTS (SELECT 1 FROM memory_retrieval_units_v4 u
+    WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id AND u.extraction_state = 'degraded')
+)`;
 const V4_REPAIR_ELIGIBLE = `COALESCE(m.lifecycle_state, 'active') = 'active' AND m.deleted_at IS NULL
-  AND (
-    NOT EXISTS (SELECT 1 FROM memory_retrieval_units_v4 u
-      WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id)
-    OR EXISTS (SELECT 1 FROM memory_retrieval_units_v4 u
-      WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id AND u.extraction_state = 'degraded')
+  AND (${V4_PROJECTION_NEEDS_REPAIR}
+    OR EXISTS (SELECT 1 FROM retrieval_projection_v4_vector_recovery r
+      WHERE r.tenant_id = m.tenant_id AND r.memory_id = m.id)
   )`;
 
 function extractEmbeddings(output: unknown): number[][] {
@@ -859,6 +863,52 @@ async function claimV4Repair(env: Env, tenantId: string, memoryId: string) {
   };
 }
 
+type V4VectorRecoveryKind = "restore_current" | "remove_orphans";
+
+async function reconcileV4RepairVectors(
+  env: Env,
+  index: CloudflareVectorRetrievalIndexV3,
+  tenantId: string,
+  memoryId: string,
+  ids: string[],
+  kind: V4VectorRecoveryKind,
+  beforeWrite?: () => Promise<void>
+) {
+  // A remote operation may finish after a takeover. Reconcile only its
+  // submitted IDs against the current projection.
+  const readCurrent = () => env.OPEN_BRAIN_DB.prepare(
+    `SELECT id, memory_id, tenant_id, project_id, unit_type, speaker, text, created_at AS updated_at
+     FROM memory_retrieval_units_v4
+     WHERE tenant_id = ? AND memory_id = ? AND id IN (SELECT value FROM json_each(?))`
+  ).bind(tenantId, memoryId, JSON.stringify(ids)).all<Omit<RetrievalIndexDocument, "entities">>();
+  let current = (await readCurrent()).results;
+  if (kind === "restore_current") {
+    await index.upsert(current.map((row) => ({ ...row, entities: [] })), beforeWrite);
+  } else {
+    const liveIds = new Set(current.map(({ id }) => id));
+    await index.remove(tenantId, ids.filter((id) => !liveIds.has(id)), beforeWrite);
+  }
+  // A subsequent repair can publish while compensation is in flight.
+  // Apply only membership changes until the touched IDs match D1 again.
+  while (true) {
+    const latest = (await readCurrent()).results;
+    const previousIds = new Set(current.map(({ id }) => id));
+    const latestIds = new Set(latest.map(({ id }) => id));
+    const removed = [...previousIds].filter((id) => !latestIds.has(id));
+    const added = latest.filter(({ id }) => !previousIds.has(id));
+    if (removed.length === 0 && added.length === 0) break;
+    await index.remove(tenantId, removed, beforeWrite);
+    await index.upsert(added.map((row) => ({ ...row, entities: [] })), beforeWrite);
+    current = latest;
+  }
+}
+
+function clearV4VectorRecovery(env: Env, tenantId: string, memoryId: string, operationId: string) {
+  return env.OPEN_BRAIN_DB.prepare(
+    "DELETE FROM retrieval_projection_v4_vector_recovery WHERE tenant_id = ? AND memory_id = ? AND operation_id = ?"
+  ).bind(tenantId, memoryId, operationId);
+}
+
 async function mutateV4RepairVectors(
   env: Env,
   index: CloudflareVectorRetrievalIndexV3,
@@ -880,35 +930,38 @@ async function mutateV4RepairVectors(
     await lease.refresh();
   } catch (error) {
     if (submitted.size > 0) {
-      // A remote operation may finish after a takeover. Reconcile only its
-      // submitted IDs against the current projection.
-      const readCurrent = () => env.OPEN_BRAIN_DB.prepare(
-        `SELECT id, memory_id, tenant_id, project_id, unit_type, speaker, text, created_at AS updated_at
-         FROM memory_retrieval_units_v4
-         WHERE tenant_id = ? AND memory_id = ? AND id IN (SELECT value FROM json_each(?))`
-      ).bind(tenantId, memoryId, JSON.stringify([...submitted])).all<Omit<RetrievalIndexDocument, "entities">>();
-      let current = (await readCurrent()).results;
-      if ("staleIds" in mutation) {
-        await index.upsert(current.map((row) => ({ ...row, entities: [] })));
-      } else {
-        const liveIds = new Set(current.map(({ id }) => id));
-        await index.remove(tenantId, [...submitted].filter((id) => !liveIds.has(id)));
-      }
-      // A subsequent repair can publish while the compensation is in flight.
-      // Apply only membership changes until the touched IDs match D1 again.
-      while (true) {
-        const latest = (await readCurrent()).results;
-        const previousIds = new Set(current.map(({ id }) => id));
-        const latestIds = new Set(latest.map(({ id }) => id));
-        const removed = [...previousIds].filter((id) => !latestIds.has(id));
-        const added = latest.filter(({ id }) => !previousIds.has(id));
-        if (removed.length === 0 && added.length === 0) break;
-        await index.remove(tenantId, removed);
-        await index.upsert(added.map((row) => ({ ...row, entities: [] })));
-        current = latest;
-      }
+      const operationId = crypto.randomUUID();
+      const kind = "staleIds" in mutation ? "restore_current" : "remove_orphans";
+      const ids = [...submitted];
+      // Keep the work replayable even when all current D1 units are ready.
+      await env.OPEN_BRAIN_DB.prepare(
+        `INSERT INTO retrieval_projection_v4_vector_recovery(tenant_id, memory_id, operation_id, kind, unit_id)
+         SELECT ?, ?, ?, ?, value FROM json_each(?)`
+      ).bind(tenantId, memoryId, operationId, kind, JSON.stringify(ids)).run();
+      await reconcileV4RepairVectors(env, index, tenantId, memoryId, ids, kind);
+      await clearV4VectorRecovery(env, tenantId, memoryId, operationId).run();
     }
     throw error;
+  }
+}
+
+async function resumeV4VectorRecovery(
+  env: Env,
+  index: CloudflareVectorRetrievalIndexV3 | null,
+  lease: Awaited<ReturnType<typeof claimV4Repair>>,
+  tenantId: string,
+  memoryId: string
+) {
+  const pending = await env.OPEN_BRAIN_DB.prepare(
+    `SELECT operation_id, kind, json_group_array(unit_id) AS unit_ids
+     FROM retrieval_projection_v4_vector_recovery WHERE tenant_id = ? AND memory_id = ?
+     GROUP BY operation_id, kind ORDER BY operation_id`
+  ).bind(tenantId, memoryId).all<{ operation_id: string; kind: V4VectorRecoveryKind; unit_ids: string }>();
+  if (pending.results.length === 0) return;
+  if (!index) throw new HttpError(503, "retrieval_vector_index_unavailable", "Vectorize is required to resume this repair");
+  for (const operation of pending.results) {
+    await reconcileV4RepairVectors(env, index, tenantId, memoryId, JSON.parse(operation.unit_ids), operation.kind, lease.refresh);
+    await lease.write([clearV4VectorRecovery(env, tenantId, memoryId, operation.operation_id)]);
   }
 }
 
@@ -968,15 +1021,17 @@ export async function backfillV4RetrievalUnits(
     try {
       if (lease) {
         const current = await env.OPEN_BRAIN_DB.prepare(
-          `SELECT project_id, current_version, content_hash
+          `SELECT project_id, current_version, content_hash, ${V4_PROJECTION_NEEDS_REPAIR} AS needs_projection
            FROM memories m WHERE m.tenant_id = ? AND m.id = ? AND ${V4_REPAIR_ELIGIBLE}`
-        ).bind(row.tenant_id, row.id).first<Pick<typeof row, "project_id" | "current_version" | "content_hash">>();
+        ).bind(row.tenant_id, row.id).first<Pick<typeof row, "project_id" | "current_version" | "content_hash"> & { needs_projection: number }>();
         // A prior request may have completed the repair since this batch selected its rows.
         if (!current) continue;
         if (current.project_id !== row.project_id || current.current_version !== row.current_version ||
             current.content_hash !== row.content_hash) {
           throw new HttpError(409, "retrieval_repair_source_changed", "The memory changed; retry this batch");
         }
+        await resumeV4VectorRecovery(env, repairIndex, lease, row.tenant_id, row.id);
+        if (!current.needs_projection) continue;
       }
       let sourceReferences: MemorySourceReference[] = [];
       try {
