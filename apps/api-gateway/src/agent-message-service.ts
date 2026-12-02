@@ -255,7 +255,7 @@ export async function sendAgentMessage(
 export async function listAgentMessages(
   env: Env,
   rawQuery: unknown,
-  options: PrincipalOptions
+  options: PrincipalOptions & { handoffOnly?: boolean }
 ): Promise<ListAgentMessagesResult> {
   const input = parseWithHttpError(listAgentMessagesSchema, rawQuery);
   const tenantId = input.tenant_id ?? "default";
@@ -276,6 +276,11 @@ export async function listAgentMessages(
   if (projectId) {
     clauses.push("project_id = ?");
     args.push(projectId);
+  }
+
+  if (options.handoffOnly) {
+    clauses.push("archived_at IS NULL",
+      "CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.schema') END = 'orgbrain-handoff-v1'");
   }
 
   if (input.cursor) {

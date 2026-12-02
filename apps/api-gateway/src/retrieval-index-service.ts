@@ -98,9 +98,11 @@ export class CloudflareVectorRetrievalIndex implements RetrievalIndex {
         await this.index.upsert(vectors);
       }
     };
-    await Promise.all(
+    const results = await Promise.allSettled(
       Array.from({ length: Math.min(UPSERT_CONCURRENCY, batches.length) }, () => worker())
     );
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
   }
 
   async remove(_tenantId: string, ids: string[]): Promise<void> {
@@ -849,6 +851,7 @@ export async function backfillV4RetrievalUnits(
   let projectedUnits = 0;
   const unitHashes: string[] = [];
   const repairIndex = options.repairOnly ? getV4SemanticRetrievalIndex(env) : null;
+  const pendingIndexReason = "semantic_index_pending";
   for (const row of rows.results) {
     let sourceReferences: MemorySourceReference[] = [];
     try {
@@ -880,6 +883,7 @@ export async function backfillV4RetrievalUnits(
     ];
     for (const unit of units) {
       unitHashes.push(unit.content_hash);
+      const pendingIndex = repairIndex && unit.extraction_state === "ready";
       statements.push(
         env.OPEN_BRAIN_DB.prepare(
           `INSERT INTO memory_retrieval_units_v4(
@@ -893,7 +897,8 @@ export async function backfillV4RetrievalUnits(
           unit.speaker, unit.text, unit.event_at, unit.valid_from, unit.valid_until,
           unit.source_ref_json, unit.source_span_start, unit.source_span_end,
           unit.content_hash, unit.metadata_json, unit.segment_id, unit.extractor,
-          unit.extractor_version, unit.extraction_state, unit.degraded_reason, unit.created_at
+          unit.extractor_version, pendingIndex ? "degraded" : unit.extraction_state,
+          pendingIndex ? pendingIndexReason : unit.degraded_reason, unit.created_at
         ),
         env.OPEN_BRAIN_DB.prepare(
           "INSERT INTO memory_retrieval_units_v4_fts(unit_id, memory_id, tenant_id, text) VALUES(?,?,?,?)"
@@ -906,11 +911,23 @@ export async function backfillV4RetrievalUnits(
           "SELECT id FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
         ).bind(row.tenant_id, row.id).all<{ id: string }>();
         const newIds = new Set(units.map(({ id }) => id));
-        await repairIndex.upsert(units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at })));
         await repairIndex.remove(row.tenant_id, previous.results.map(({ id }) => id).filter((id) => !newIds.has(id)));
       }
-      // Keep a memory eligible for repair on retry if indexing or D1 fails.
+      // Persist the new IDs before any vector upsert. A failed upsert leaves the
+      // memory eligible for repair and supplies the IDs to clean up on retry.
       await env.OPEN_BRAIN_DB.batch(statements);
+      if (repairIndex) {
+        await repairIndex.upsert(units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at })));
+        const readyIds = units.filter((unit) => unit.extraction_state === "ready").map(({ id }) => id);
+        if (readyIds.length > 0) {
+          await env.OPEN_BRAIN_DB.prepare(
+            `UPDATE memory_retrieval_units_v4
+             SET extraction_state = 'ready', degraded_reason = NULL
+             WHERE tenant_id = ? AND memory_id = ? AND degraded_reason = ?
+               AND id IN (SELECT value FROM json_each(?))`
+          ).bind(row.tenant_id, row.id, pendingIndexReason, JSON.stringify(readyIds)).run();
+        }
+      }
     } else {
       for (let offset = 0; offset < statements.length; offset += 50) {
         await env.OPEN_BRAIN_DB.batch(statements.slice(offset, offset + 50));

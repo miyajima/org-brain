@@ -119,7 +119,7 @@ function handoffWords(text: string): Set<string> {
 async function recallHandoffs(env: Env, tenantId: string, projectId: string, taskText: string, principal: string) {
   const { items } = await listAgentMessages(env, {
     tenant_id: tenantId, project_id: projectId, target_type: "project", target_key: projectId, status: "active", limit: 10
-  }, { principal });
+  }, { principal, handoffOnly: true });
   const terms = handoffWords(taskText);
   return items
     .filter((item) => item.tenant_id === tenantId && item.project_id === projectId &&

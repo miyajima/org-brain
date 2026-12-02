@@ -11,16 +11,41 @@ import {
 } from "../src/retrieval-index-service";
 
 describe("targeted v4 repair over the operations API", () => {
-  it("repairs only unprojected and degraded active memories and preserves the full backfill checkpoint", async () => {
+  it.each(["none", "d1", "vectorize"])(
+    "repairs only eligible memories and preserves the checkpoint (transient failure: %s)", async (failure) => {
     const { env, sql } = memoryD1Fixture();
+    let attempts = 0;
+    let fail = failure !== "none";
     const run = vi.fn(async (model: string, input: { text?: string[] }) => {
       if (model === EMBEDDING_MODEL_V3) return { data: input.text?.map(() => [0.1, 0.2, 0.3]) };
+      attempts += 1;
       return { response: { synopsis: "A checksum is required.", units: [{
-        text: "Rollback requires a checksum.", unit_type: "atomic"
+        text: attempts === 1 ? "Rollback requires a checksum." : "Check the checksum before rollback.", unit_type: "atomic"
       }] } };
     });
-    const upsert = vi.fn(async () => ({ mutationId: "test-upsert" }));
-    const deleteByIds = vi.fn(async () => ({ mutationId: "test-delete" }));
+    const vectors = new Set(["old-degraded", "still-ready"]);
+    const upsert = vi.fn(async (documents: Array<{ id: string }>) => {
+      for (const { id } of documents) vectors.add(id);
+      if (failure === "vectorize" && fail) {
+        fail = false;
+        throw new Error("simulated Vectorize response loss");
+      }
+      return { mutationId: "test-upsert" };
+    });
+    const deleteByIds = vi.fn(async (ids: string[]) => {
+      for (const id of ids) vectors.delete(id);
+      return { mutationId: "test-delete" };
+    });
+    const batchStatements = env.OPEN_BRAIN_DB.batch.bind(env.OPEN_BRAIN_DB);
+    const database = env.OPEN_BRAIN_DB;
+    database.batch = async (statements) => {
+      if (failure === "d1" && fail &&
+          (statements as Array<{ _query?: string }>).some(({ _query }) => _query?.includes("INSERT INTO memory_retrieval_units_v4("))) {
+        fail = false;
+        throw new Error("simulated D1 batch failure");
+      }
+      return batchStatements(statements);
+    };
     Object.assign(env, {
       API_TENANT_POLICY_JSON: JSON.stringify({ keys: [{ key: "fixture-key", principal: "user:admin", tenants: ["default"], role: "tenant_admin" }] }),
       API_RATE_LIMITER: { async limit() { return { success: true }; } },
@@ -52,6 +77,14 @@ describe("targeted v4 repair over the operations API", () => {
       expect(await preflight.json()).toMatchObject({ data: { retrieval: { v4_repair_backfill_supported: true } } });
       const endpoint = "/v1/retrieval-index/v4/backfill";
       const body = { tenant_id: "default", project_id: "repair", repair_only: true };
+      if (failure !== "none") {
+        const failed = await http(endpoint, { ...body, cursor: "", limit: 1 });
+        expect(failed.status).toBe(500);
+        const pending = sql.prepare("SELECT extraction_state, degraded_reason FROM memory_retrieval_units_v4 WHERE memory_id = 'a-unprojected'").all();
+        if (failure === "d1") expect(pending).toEqual([]);
+        else expect(pending).toEqual([expect.objectContaining({ extraction_state: "degraded", degraded_reason: "semantic_index_pending" }),
+          expect.objectContaining({ extraction_state: "degraded", degraded_reason: "semantic_index_pending" })]);
+      }
       const batch = await http(endpoint, { ...body, cursor: "", limit: 1 });
       const first = await batch.json();
       expect(batch.status, JSON.stringify(first)).toBe(200);
@@ -66,8 +99,9 @@ describe("targeted v4 repair over the operations API", () => {
           unit.extractor === "workers-ai" && unit.extraction_state === "ready")).toBe(true);
       expect(sql.prepare("SELECT COUNT(*) AS n FROM memory_retrieval_units_v4_fts WHERE memory_id = 'b-degraded'").get()?.n)
         .toBeGreaterThan(0);
-      expect(upsert).toHaveBeenCalledTimes(2);
+      expect(upsert).toHaveBeenCalledTimes(failure === "vectorize" ? 3 : 2);
       expect(deleteByIds).toHaveBeenCalledWith(["old-degraded"]);
+      expect([...vectors].sort()).toEqual(units.map((unit: { id: string }) => unit.id).sort());
       expect(sql.prepare("SELECT cursor FROM retrieval_projection_v4_backfills WHERE project_id = 'repair'").get()?.cursor)
         .toBe("old-checkpoint");
     } finally {

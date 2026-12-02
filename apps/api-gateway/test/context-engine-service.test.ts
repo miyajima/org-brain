@@ -374,7 +374,7 @@ describe("context-engine-service", () => {
     expect(list).toHaveBeenCalledWith(env, {
       tenant_id: "org_123", project_id: "proj_abc", target_type: "project",
       target_key: "proj_abc", status: "active", limit: 10
-    }, { principal: "user:test" });
+    }, { principal: "user:test", handoffOnly: true });
     expect(search).toHaveBeenCalledWith(env, {
       tenant_id: "org_123", project_id: "proj_abc", q: "Rollback checksum", limit: 3
     }, {

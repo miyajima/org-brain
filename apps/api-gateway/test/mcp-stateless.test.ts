@@ -332,6 +332,13 @@ describe("interactive MCP catalog", () => {
         ...project, target_type: "project", target_key: "recall", summary: "Rollback needs a checksum.",
         decisions: [{ decision: "Rollback must use a checksum." }]
       });
+      const normalMessage = sql.prepare(`INSERT INTO agent_messages(
+        id, tenant_id, project_id, thread_id, sender_principal, target_type, target_key, body, metadata_json, created_at
+      ) VALUES(?, 'default', 'recall', ?, 'user:test', 'project', 'recall', 'Ordinary message', ?, ?)`);
+      for (let index = 0; index < 10; index += 1) {
+        const id = `normal-${index}`;
+        normalMessage.run(id, id, index === 0 ? "invalid JSON" : null, Date.now() + index + 1);
+      }
       const memory = "Rollback checksum evidence from the test release.";
       const insert = sql.prepare(`INSERT INTO memories(id, tenant_id, project_id, content, summary, source, created_at,
         owner_principal, scope_type, scope_key, tags_json) VALUES(?,'default',?,?,?,'test',?,'user:test','tenant','default','["curated-memory"]')`);
