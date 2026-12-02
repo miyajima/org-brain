@@ -38,3 +38,6 @@ e2e-evidence/
 
 # Local-only research notes (kept out of the public repository).
 /docs/local-research/
+
+# Local production Wrangler overrides (never commit account/KV/DB IDs to public repo)
+apps/*/wrangler.production.local.toml
