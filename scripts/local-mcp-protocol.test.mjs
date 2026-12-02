@@ -124,6 +124,18 @@ const groups = {
 };
 const toolName = (name) => `orgbrain_${name}`;
 const aliases = Object.values(groups).flatMap((actions) => Object.values(actions).map(([name]) => name));
+const searchAttempt = {
+  id: "catalog-result",
+  project_id: "catalog",
+  action_key: "catalog:verify",
+  action_label: "Verify the catalog",
+  target: "Local test catalog",
+  outcome: "success",
+  result_summary: "Catalog verified",
+  performed_at: 1_700_000_000_000,
+  source: "test",
+  source_key: "catalog-result"
+};
 
 function assertSchemaHygiene(value) {
   if (!value || typeof value !== "object") return;
@@ -214,19 +226,30 @@ test("all 26 legacy aliases and grouped actions reach the same handlers over std
   const ctx = await fixture();
   t.after(ctx.cleanup);
   for (const toolProfile of ["default", "full"]) {
-    const store = new LocalMemoryStore(`${ctx.dbPath}.${toolProfile}.direct`, { denseEmbeddingProvider: null });
-    const stdio = await connect(`${ctx.dbPath}.${toolProfile}`, { toolProfile });
+    const dbPath = `${ctx.dbPath}.${toolProfile}`;
+    const store = new LocalMemoryStore(`${dbPath}.direct`, { denseEmbeddingProvider: null });
+    const httpStore = new LocalMemoryStore(`${dbPath}.http`, { denseEmbeddingProvider: null });
+    const stdioStore = new LocalMemoryStore(dbPath, { denseEmbeddingProvider: null });
+    for (const fixtureStore of [store, httpStore, stdioStore]) {
+      await fixtureStore.recordAttempt("catalog-search", searchAttempt);
+      await fixtureStore.recordAttempt("catalog-search", { ...searchAttempt,
+        id: "catalog-decoy", action_key: "catalog:other", source_key: "catalog-decoy" });
+    }
+    const stdio = await connect(dbPath, { toolProfile });
     let http;
     try {
-      const httpStore = new LocalMemoryStore(`${ctx.dbPath}.${toolProfile}.http`, { denseEmbeddingProvider: null });
       http = await connectHttp(httpStore, toolProfile);
       const httpNames = (await http.client.listTools()).tools.map(({ name }) => name);
       for (const alias of aliases) assert.equal(httpNames.includes(toolName(alias)), toolProfile === "full");
       for (const [group, actions] of Object.entries(groups)) {
         for (const [action, [alias, args]] of Object.entries(actions)) {
-          const params = { name: toolName(alias), arguments: { tenant_id: "catalog-legacy", ...args } };
+          const search = alias === "attempts_search";
+          const payload = search ? { ...args, action_key: searchAttempt.action_key } : args.payload ?? args;
+          const params = { name: toolName(alias), arguments: search
+            ? { tenant_id: "catalog-search", ...payload }
+            : { tenant_id: "catalog-legacy", ...args } };
           const grouped = { name: toolName(group), arguments: {
-            tenant_id: "catalog-grouped", action, payload: args.payload ?? args
+            tenant_id: search ? "catalog-search" : "catalog-grouped", action, payload
           } };
           const direct = (params) => handleLocalMcpRequest(store, { method: "tools/call", params }, { toolProfile });
           const expected = await direct(params);
@@ -237,6 +260,14 @@ test("all 26 legacy aliases and grouped actions reach the same handlers over std
           for (const result of outcomes) {
             assert.equal(result.isError, expected.isError, `${toolProfile}/${alias}`);
             if (expected.isError) assert.deepEqual(result.content, expected.content, `${toolProfile}/${alias}`);
+          }
+          if (search) {
+            for (const result of [expected, ...outcomes]) {
+              const rows = JSON.parse(result.content[0].text);
+              assert.deepEqual(rows.map(({ id, action_key, result_summary }) => ({ id, action_key, result_summary })), [
+                { id: searchAttempt.id, action_key: searchAttempt.action_key, result_summary: searchAttempt.result_summary }
+              ], `${toolProfile}/${alias}`);
+            }
           }
         }
       }
