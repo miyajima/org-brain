@@ -35,6 +35,20 @@ function setup() {
 }
 
 describe("Cloud AMP MCP entry point", () => {
+  it("continues to reject unsafe AMP paths and reserved fact and condition keys", async () => {
+    const { call } = setup();
+    const scope = { project_id: "p" };
+    for (const path of ["/absolute.md", "./current.md", "safe/../parent.md", "safe\\backslash.md", "notes.txt"]) {
+      expect((await call("orgbrain_wiki_amp_search", { ...scope, query: "test", path })).payload).toBeNull();
+    }
+    for (const key of ["constructor", "prototype"]) {
+      expect((await call("orgbrain_wiki_amp_search", { ...scope, query: "test", facts: { [key]: true } })).payload).toBeNull();
+      expect((await call("orgbrain_wiki_amp_save", { ...scope, dry_run: true,
+        memory: { claim: "Test", conditions: [{ key, equals: true }] }
+      })).payload).toBeNull();
+    }
+  });
+
   it("shares a project index without exposing private indexes, and protects concurrent changes", async () => {
     const { call } = setup();
     const entry = { key: "test", title: "Tests", command: "pnpm test", source: "package.json" };

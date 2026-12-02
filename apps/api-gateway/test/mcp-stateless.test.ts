@@ -63,6 +63,25 @@ async function readJsonRpc(response: Response) {
 }
 
 describe("MCP 2026-07-28 stateless transport", () => {
+  it("publishes all four AMP tools with portable patterns and explicit exclusions", async () => {
+    const app = new Hono<{ Bindings: Env }>();
+    mountMcp(app);
+    const env = { ...testEnv(), ORGBRAIN_AMP_ENABLED: "true" } as const;
+    const response = await app.fetch(modernRequest("tools/list", 1), env, {} as ExecutionContext);
+    expect(response.status).toBe(200);
+    const body = await response.json() as { result: { tools: Array<{ name: string; inputSchema: object }> } };
+    for (const action of ["save", "search", "read", "validate"]) {
+      const tool = body.result.tools.find(({ name }) => name === `orgbrain_wiki_amp_${action}`);
+      expect(tool?.inputSchema).toMatchObject({ properties: { path: { not: { pattern: expect.any(String) } } } });
+      expect(JSON.stringify(tool?.inputSchema)).not.toMatch(/\(\?[=!<]/u);
+      if (action === "search" || action === "read") {
+        expect(tool?.inputSchema).toMatchObject({ properties: { facts: { propertyNames: {
+          not: { enum: ["__proto__", "constructor", "prototype"] }
+        } } } });
+      }
+    }
+  });
+
   it("serves discovery and tool catalogs without a protocol session", async () => {
     const app = new Hono<{ Bindings: Env }>();
     mountMcp(app);
