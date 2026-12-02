@@ -39,6 +39,7 @@ export * from "./rationale-extraction";
 export * from "./rbac";
 export * from "./retrieval-index";
 export * from "./retrieval-units";
+export * from "./retrieval-extraction";
 export * from "./schemas";
 export * from "./scheduled-jobs";
 export * from "./autonomy-policy";

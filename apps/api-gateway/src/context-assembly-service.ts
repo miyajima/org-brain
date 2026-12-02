@@ -6,6 +6,8 @@ import type { Env } from "./types";
 import { validateBusinessClassification } from "./business-category-service";
 import { recordMemoryUsage } from "./memory-effect-service";
 import { prepareAgentLoadoutContext } from "./agent-loadout-service";
+import { listAgentMessages } from "./agent-message-service";
+import { searchMemories } from "./memory-search-service";
 import {
   TASK_TYPES, parseEnum, parseStringArray, normalizePrincipal, clamp, filterSourceRefs,
   filterReadableDecisionMemories, compareScored, detectConflicts, loadDecisionMemories,
@@ -16,6 +18,8 @@ import {
 
 const DEFAULT_MAX_TOKENS = 6000;
 const JAPANESE_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const HANDOFF_WORDS = new Intl.Segmenter("ja", { granularity: "word" });
+const NO_DECISION_SUMMARY = "このタスクに十分関連するdecision memoryは見つかりませんでした。";
 
 type ContextEnrichRequest = {
   orgId?: string;
@@ -44,6 +48,8 @@ type ContextEnrichRequest = {
   include_sources?: boolean;
   includeConflicts?: boolean;
   include_conflicts?: boolean;
+  include_handoffs?: boolean;
+  include_related_memories?: boolean;
   debugScores?: boolean;
   debug_scores?: boolean;
   includeProvenance?: boolean;
@@ -93,6 +99,8 @@ function parseEnrichRequest(rawBody: unknown, principal?: string | null) {
     maxTokens: parseOptionalInteger(body.maxTokens ?? body.max_tokens, "maxTokens", DEFAULT_MAX_TOKENS, 500, 32000),
     includeSources: parseOptionalBoolean(body.includeSources ?? body.include_sources, "includeSources", true),
     includeConflicts: parseOptionalBoolean(body.includeConflicts ?? body.include_conflicts, "includeConflicts", true),
+    includeHandoffs: parseOptionalBoolean(body.include_handoffs, "include_handoffs", true),
+    includeRelatedMemories: parseOptionalBoolean(body.include_related_memories, "include_related_memories", true),
     debugScores: parseOptionalBoolean(body.debugScores ?? body.debug_scores, "debugScores", false),
     includeProvenance: parseOptionalBoolean(body.includeProvenance ?? body.include_provenance, "includeProvenance", false),
     authorityScoring: parseOptionalBoolean(body.authorityScoring ?? body.authority_scoring, "authorityScoring", false),
@@ -100,6 +108,56 @@ function parseEnrichRequest(rawBody: unknown, principal?: string | null) {
     businessCategoryId: parseOptionalString(body.business_category_id, "business_category_id", 128),
     workType: body.work_type ?? null
   };
+}
+
+function handoffWords(text: string): Set<string> {
+  return new Set([...HANDOFF_WORDS.segment(text.normalize("NFKC").toLowerCase())]
+    .filter(({ isWordLike, segment }) => isWordLike && segment.length >= 2)
+    .map(({ segment }) => segment));
+}
+
+async function recallHandoffs(env: Env, tenantId: string, projectId: string, taskText: string, principal: string) {
+  const { items } = await listAgentMessages(env, {
+    tenant_id: tenantId, project_id: projectId, target_type: "project", target_key: projectId, status: "active", limit: 10
+  }, { principal });
+  const terms = handoffWords(taskText);
+  return items
+    .filter((item) => item.tenant_id === tenantId && item.project_id === projectId &&
+      item.target_type === "project" && item.target_key === projectId &&
+      (item.status === "unread" || item.status === "read") && item.archived_at == null &&
+      item.metadata?.schema === "orgbrain-handoff-v1")
+    .map((item) => ({
+      item,
+      overlap: [...handoffWords(item.body)].filter((term) => terms.has(term)).length
+    }))
+    .sort((a, b) => b.overlap - a.overlap || b.item.created_at - a.item.created_at)
+    .slice(0, 3)
+    .map(({ item }) => ({
+      message_id: item.id,
+      thread_id: item.thread_id,
+      status: item.status,
+      created_at: item.created_at,
+      summary_excerpt: collapseWhitespace(item.body.replace(/^# Agent handoff\s*/u, "").split(/\n## Decisions\b/u, 1)[0]).slice(0, 360),
+      decisions: Array.isArray(item.metadata?.decisions) ? item.metadata.decisions : [],
+      unresolved: Array.isArray(item.metadata?.unresolved) ? item.metadata.unresolved : [],
+      next_actions: Array.isArray(item.metadata?.next_actions) ? item.metadata.next_actions : [],
+      read_tool: "orgbrain_messages_get" as const
+    }));
+}
+
+async function recallRelatedMemories(env: Env, tenantId: string, projectId: string, taskText: string, principal: string) {
+  const { results } = await searchMemories(env, {
+    tenant_id: tenantId, project_id: projectId, q: taskText, limit: 3
+  }, {
+    actorPrincipal: principal, allowedProjectId: projectId, includeShared: false,
+    recordUsage: false, recordRetrievalTelemetry: false
+  });
+  return results.filter((item) => item.kind === "memory" && item.tenant_id === tenantId &&
+    item.lifecycle_state === "active").slice(0, 3)
+    .map(({ id, summary, memory_kind, score, recorded_by }) => ({
+      id, summary, memory_kind: memory_kind ?? null, score, recorded_by: recorded_by ?? null,
+      read_tool: "orgbrain_memories_retrieve_context" as const
+    }));
 }
 
 function toPublicDecisionContext(item: ScoredDecisionMemory, includeSources: boolean, userId: string | null, agentId: string | null, debugScores: boolean) {
@@ -182,7 +240,11 @@ function trimToMaxTokens(response: Record<string, unknown>, maxTokens: number): 
   const constraints = Array.isArray(trimmed.constraints) ? trimmed.constraints : [];
   const nextActions = Array.isArray(trimmed.recommendedNextActions) ? trimmed.recommendedNextActions : [];
   const conflicts = Array.isArray(trimmed.conflicts) ? trimmed.conflicts : [];
-  const meta = trimmed.meta as { estimatedTokens: number; selectedMemoryCount: number };
+  const activeHandoffs = Array.isArray(trimmed.activeHandoffs) ? trimmed.activeHandoffs : [];
+  const relatedMemories = Array.isArray(trimmed.relatedMemories) ? trimmed.relatedMemories : [];
+  const meta = trimmed.meta as {
+    estimatedTokens: number; selectedMemoryCount: number; activeHandoffCount: number; relatedMemoryCount: number
+  };
   const overBudget = () => {
     let estimate: number;
     do {
@@ -203,6 +265,24 @@ function trimToMaxTokens(response: Record<string, unknown>, maxTokens: number): 
     }
     return false;
   };
+
+  const updateRecallSummary = () => {
+    meta.activeHandoffCount = activeHandoffs.length;
+    meta.relatedMemoryCount = relatedMemories.length;
+    if (meta.selectedMemoryCount > 0) return;
+    trimmed.summary = [
+      NO_DECISION_SUMMARY,
+      activeHandoffs.length > 0 ? "案件の引き継ぎは orgbrain_messages_get で参照できます。" : "",
+      relatedMemories.length > 0 ? "関連記憶の根拠は orgbrain_memories_retrieve_context で参照できます。" : ""
+    ].filter(Boolean).join(" ");
+  };
+  updateRecallSummary();
+  for (const items of [relatedMemories, activeHandoffs]) {
+    while (items.length > 0 && overBudget()) {
+      items.pop();
+      updateRecallSummary();
+    }
+  }
 
   // Confirmation details require the complete associated decision, reasons, constraints and sources.
   for (let index = decisionContext.length - 1; index >= 0; index -= 1) {
@@ -308,6 +388,16 @@ async function assembleContext(env: Env, rawBody: unknown, options: ContextAssem
     })
   }));
   const selected = mergeTenantRanks(scored, global, 8);
+  const principal = normalizePrincipal(options.principal) ?? "api";
+  const projectId = request.projectId;
+  const [activeHandoffs, relatedMemories] = await Promise.all([
+    projectId && request.includeHandoffs
+      ? recallHandoffs(env, request.tenantId, projectId, request.taskText, principal).catch(() => [])
+      : [],
+    projectId && request.includeRelatedMemories && selected.length < 3
+      ? recallRelatedMemories(env, request.tenantId, projectId, request.taskText, principal).catch(() => [])
+      : []
+  ]);
   const constraints = [...new Set(selected.flatMap((item) => item.memory.constraints))].slice(0, 12);
   const knownPitfalls = [...new Set(selected.flatMap((item) => item.memory.knownPitfalls))].slice(0, 12);
   const top = selected[0];
@@ -343,7 +433,7 @@ async function assembleContext(env: Env, rawBody: unknown, options: ContextAssem
         ? options.forConversation
           ? `関連する過去の判断候補「${top.memory.title}」があります。`
           : `このタスクでは「${top.memory.title}」の判断を優先してください: ${top.memory.decision}`
-        : "このタスクに十分関連するdecision memoryは見つかりませんでした。",
+        : NO_DECISION_SUMMARY,
       decisionContext: selected.map((item) =>
         toPublicDecisionContextWithFlags({
           item,
@@ -358,6 +448,8 @@ async function assembleContext(env: Env, rawBody: unknown, options: ContextAssem
           confirmationCandidate: options.forConversation ? decisionConfirmationCandidate(item, request, conflictingIds, now) : undefined
         })
       ),
+      activeHandoffs,
+      relatedMemories,
       constraints,
       knownPitfalls,
       conflicts,
@@ -373,6 +465,8 @@ async function assembleContext(env: Env, rawBody: unknown, options: ContextAssem
         project_id: request.projectId,
         task_type: request.taskType,
         selectedMemoryCount: selected.length,
+        activeHandoffCount: activeHandoffs.length,
+        relatedMemoryCount: relatedMemories.length,
         shared_search: shared.shared_search,
         conflictCount: conflicts.length,
         featureFlags: {
@@ -498,6 +592,8 @@ export async function preActionDecisionGate(
     env,
     {
       ...body,
+      include_handoffs: false,
+      include_related_memories: false,
       includeConflicts: true,
       includeProvenance: true,
       authorityScoring: true,

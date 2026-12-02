@@ -1,11 +1,15 @@
 import {
   buildRetrievalUnitsV4,
+  parseWorkersAiExtraction,
+  RETRIEVAL_V4_GEMINI_MODEL,
+  WORKERS_AI_EXTRACTION_MODEL,
+  workersAiExtractionInput,
   type MemorySourceReference,
   type RetrievalUnitV4
 } from "@org-brain/shared";
 import type { Env } from "./types";
 
-export const RETRIEVAL_V4_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export { RETRIEVAL_V4_GEMINI_MODEL };
 
 type V4ExtractionRecord = {
   id: string;
@@ -149,13 +153,23 @@ export async function extractRetrievalUnitsV4(
   env: Env,
   record: V4ExtractionRecord
 ): Promise<RetrievalUnitV4[]> {
+  const gemini = await geminiStructuredUnits(env, record).catch(() => null);
+  if (gemini?.length) return buildRetrievalUnitsV4(record, { structuredUnits: gemini });
+  if (!env.AI) return buildRetrievalUnitsV4(record);
+
+  const model = env.WORKERS_AI_EXTRACTION_MODEL?.trim() || WORKERS_AI_EXTRACTION_MODEL;
+  let structuredUnits: StructuredUnit[];
   try {
-    const structuredUnits = await geminiStructuredUnits(env, record);
-    return await buildRetrievalUnitsV4(
-      record,
-      structuredUnits && structuredUnits.length > 0 ? { structuredUnits } : {}
-    );
+    const output = await env.AI.run(model as keyof AiModels, workersAiExtractionInput([
+      'Use {"synopsis":"...","units":[{"text":"...","unit_type":"atomic","subject":"...","predicate":"...","object":"...","polarity":"positive","domain":"..."}]}.',
+      "Use atomic, profile, ledger, or timeline as unit_type. Include speaker and normalized_at (epoch milliseconds) when known.",
+      "For profile or state details, include facet_kind, state_key and time bounds when explicit."
+    ].join("\n"), record));
+    structuredUnits = parseGeminiV4Units(parseWorkersAiExtraction(output));
   } catch {
-    return await buildRetrievalUnitsV4(record);
+    return buildRetrievalUnitsV4(record);
   }
+  if (structuredUnits.length === 0) return buildRetrievalUnitsV4(record);
+  const units = await buildRetrievalUnitsV4(record, { structuredUnits });
+  return units.map((unit) => ({ ...unit, extractor: "workers-ai", extractor_version: model }));
 }

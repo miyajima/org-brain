@@ -137,7 +137,7 @@ export type DomainRecallIdentity = {
   clientName?: string | null;
 };
 export type RetentionQueueStatus = "pending" | "deleted" | "cancelled" | "failed" | "manual_review";
-export type RetrievalBackfillOptions = { tenantId: string; projectId?: string | null; cursor?: string | null; limit?: unknown };
+export type RetrievalBackfillOptions = { tenantId: string; projectId?: string | null; cursor?: string | null; limit?: unknown; repairOnly?: boolean };
 export type ActivityDashboardOptions = {
   projectId?: unknown; from?: unknown; to?: unknown; before?: unknown; after?: unknown; limit?: unknown;
   principal?: string | null; now?: number;

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { estimateJsonTokens } from "@org-brain/shared";
+import * as agentMessages from "../src/agent-message-service";
+import * as memorySearch from "../src/memory-search-service";
 import {
   backfillDecisionRetrievalUnits,
   confirmDecisionMemory,
@@ -339,6 +341,86 @@ function baseDecision(overrides: Partial<DecisionMemoryRecord>): DecisionMemoryR
 describe("context-engine-service", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("recalls only active project handoffs and project memories without affecting policy", async () => {
+    const handoff = (id: string, overrides = {}) => ({
+      id, thread_id: id, tenant_id: "org_123", project_id: "proj_abc", target_type: "project",
+      target_key: "proj_abc", status: "read", created_at: 1, archived_at: null,
+      body: "# Agent handoff\n\nRollback checksum " + "x".repeat(390),
+      metadata: { schema: "orgbrain-handoff-v1", decisions: [{ decision: "Rollback must stop." }],
+        unresolved: ["Open"], next_actions: ["Check"] },
+      ...overrides
+    });
+    const list = vi.spyOn(agentMessages, "listAgentMessages").mockResolvedValue({
+      items: [
+        handoff("matches"), handoff("older-match", { created_at: 0 }), handoff("new-match", { created_at: 4 }),
+        handoff("unrelated", { body: "Design docs", created_at: 50 }),
+        handoff("archived", { status: "archived" }), handoff("wrong-project", { project_id: "other" }),
+        handoff("wrong-tenant", { tenant_id: "other" }), handoff("wrong-schema", { metadata: null })
+      ]
+    } as never);
+    const hit = (id: string, tenant_id = "org_123", lifecycle_state = "active") => ({
+      id, tenant_id, kind: "memory", lifecycle_state, summary: "Rollback must require checksum.",
+      memory_kind: "fact", score: 1, recorded_by: { client_name: "test" }
+    });
+    const search = vi.spyOn(memorySearch, "searchMemories").mockResolvedValue({
+      results: [hit("project-memory"), hit("shared-memory", "all"), hit("covered-memory", "org_123", "suppressed")]
+    } as never);
+    const env = { OPEN_BRAIN_DB: new FakeD1() } as never;
+    const request = { tenant_id: "org_123", project_id: "proj_abc", task: { title: "Rollback checksum" } };
+    const options = { principal: "user:test", forConversation: true, recordUsage: false };
+    const response = await enrichContext(env, request, options);
+    expect(list).toHaveBeenCalledWith(env, {
+      tenant_id: "org_123", project_id: "proj_abc", target_type: "project",
+      target_key: "proj_abc", status: "active", limit: 10
+    }, { principal: "user:test" });
+    expect(search).toHaveBeenCalledWith(env, {
+      tenant_id: "org_123", project_id: "proj_abc", q: "Rollback checksum", limit: 3
+    }, {
+      actorPrincipal: "user:test", allowedProjectId: "proj_abc", includeShared: false,
+      recordUsage: false, recordRetrievalTelemetry: false
+    });
+    expect(response.activeHandoffs.map(item => item.message_id)).toEqual(["new-match", "matches", "older-match"]);
+    expect(response.activeHandoffs[0].summary_excerpt.length).toBeLessThanOrEqual(360);
+    expect(response.relatedMemories.map(item => item.id)).toEqual(["project-memory"]);
+    expect(response.summary).toContain("orgbrain_messages_get");
+    expect(response.summary).toContain("orgbrain_memories_retrieve_context");
+    expect(response.meta).toMatchObject({ activeHandoffCount: 3, relatedMemoryCount: 1 });
+    expect(response).toMatchObject({ confidence: 0, requiresHumanReview: true, conflicts: [], decisionContext: [] });
+    expect(response).not.toHaveProperty("confirmationCandidate");
+    const optedOut = { ...request, include_handoffs: false, include_related_memories: false };
+    expect(await preActionDecisionGate(env, request, options))
+      .toEqual(await preActionDecisionGate(env, optedOut, options));
+    const trimmed = await enrichContext(env, { ...request, max_tokens: 500 }, options);
+    expect(trimmed.relatedMemories).toEqual([]);
+    expect(trimmed.activeHandoffs.length).toBeLessThan(3);
+    expect(trimmed.meta.estimatedTokens).toBeLessThanOrEqual(500);
+
+    list.mockRejectedValueOnce(new Error("handoff store unavailable"));
+    const partial = await enrichContext(env, request, options);
+    expect(partial.activeHandoffs).toEqual([]);
+    expect(partial.relatedMemories).toHaveLength(1);
+    search.mockRejectedValueOnce(new Error("memory search unavailable"));
+    const other = await enrichContext(env, request, options);
+    expect(other.activeHandoffs).toHaveLength(3);
+    expect(other.relatedMemories).toEqual([]);
+    list.mockClear();
+    search.mockClear();
+    await enrichContext(env, optedOut, options);
+    await enrichContext(env, { ...request, project_id: null }, options);
+    expect(list).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+
+    const db = new FakeD1();
+    db.decisionMemories = [1, 2, 3].map((index) => baseDecision({
+      id: `decision-${index}`, title: `Rollback checksum rule ${index}`, decision: "Rollback must stop on failure."
+    }));
+    const enough = await enrichContext({ OPEN_BRAIN_DB: db } as never, request, options);
+    expect(enough.decisionContext).toHaveLength(3);
+    expect(enough.activeHandoffs).toHaveLength(3);
+    expect(enough.relatedMemories).toEqual([]);
+    expect(search).not.toHaveBeenCalled();
   });
 
   it("routes active decision conflicts to review instead of blocking", async () => {

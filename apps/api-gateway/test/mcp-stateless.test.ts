@@ -317,6 +317,48 @@ describe("interactive MCP catalog", () => {
     }
   });
 
+  it("recalls a project handoff and memory through MCP, with both opt-outs", async () => {
+    const { env, sql } = memoryD1Fixture();
+    Object.assign(env, testEnv());
+    const auth = { ...oauthAuth, defaultRole: "contributor" } satisfies McpAuthResult;
+    const project = { project_id: "recall" };
+    const call = async (tool: string, args: object) => {
+      const result = await readToolResult(await callTool(tool, args, env, auth));
+      expect(result.isError, result.content[0].text).not.toBe(true);
+      return JSON.parse(result.content[0].text);
+    };
+    try {
+      const handoff = await call("orgbrain_handoff_send", {
+        ...project, target_type: "project", target_key: "recall", summary: "Rollback needs a checksum.",
+        decisions: [{ decision: "Rollback must use a checksum." }]
+      });
+      const memory = "Rollback checksum evidence from the test release.";
+      const insert = sql.prepare(`INSERT INTO memories(id, tenant_id, project_id, content, summary, source, created_at,
+        owner_principal, scope_type, scope_key, tags_json) VALUES(?,'default',?,?,?,'test',?,'user:test','tenant','default','["curated-memory"]')`);
+      insert.run("recall-memory", "recall", memory, memory, Date.now());
+      insert.run("other-memory", "other", memory, memory, Date.now());
+      const index = sql.prepare("INSERT INTO memories_fts(memory_id, tenant_id, content) VALUES(?,'default',?)");
+      index.run("recall-memory", memory);
+      index.run("other-memory", memory);
+      const task = { ...project, task: { title: "Rollback checksum" } };
+      const recalled = await call("orgbrain_context_enrich", task);
+      expect(recalled.activeHandoffs).toEqual([expect.objectContaining({
+        message_id: handoff.message_id, summary_excerpt: "Rollback needs a checksum.",
+        read_tool: "orgbrain_messages_get"
+      })]);
+      expect(recalled.relatedMemories).toEqual([expect.objectContaining({
+        id: "recall-memory", summary: memory, read_tool: "orgbrain_memories_retrieve_context"
+      })]);
+      expect(recalled).toMatchObject({ decisionContext: [], confidence: 0, requiresHumanReview: true });
+      expect(await call("orgbrain_context_enrich", { ...task, include_handoffs: false, include_related_memories: false }))
+        .toMatchObject({ activeHandoffs: [], relatedMemories: [] });
+      expect(sql.prepare("SELECT COUNT(*) AS n FROM memory_usage_events WHERE capability = 'memory_search'").get()?.n).toBe(0);
+      expect(sql.prepare("SELECT last_accessed_at FROM memories WHERE id = 'recall-memory'").get()?.last_accessed_at).toBeNull();
+    } finally {
+      sql.close();
+    }
+  });
+
   it.each([
     "messages_mutate", "project_index_write", "memory_use_write", "memory_integrity_mutate",
     "attempts_write", "memory_failure_pattern_write", "memory_telemetry_record", "business_category_write",

@@ -92,7 +92,13 @@ routes.post("/v1/retrieval-index/v3/backfill", async (c) => {
 routes.post("/v1/retrieval-index/v4/backfill", async (c) => {
   const body = await c.req.json<unknown>();
   const tenantId = ports.assertApiTenantAccess(c, ports.tenantFromBody(body));
-  return ports.jsonOk(c, await ports.backfillV4RetrievalUnits(c.env, backfillOptions(tenantId, requestObject(body))));
+  const input = requestObject(body);
+  const options = backfillOptions(tenantId, input);
+  if (input.repair_only !== undefined) {
+    if (typeof input.repair_only !== "boolean") throw new HttpError(400, "invalid_payload", "repair_only must be a boolean");
+    options.repairOnly = input.repair_only;
+  }
+  return ports.jsonOk(c, await ports.backfillV4RetrievalUnits(c.env, options));
 });
 
 routes.post("/v1/retrieval-index/v4/decisions/backfill", async (c) => {

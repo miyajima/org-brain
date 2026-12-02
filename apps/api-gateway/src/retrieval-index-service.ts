@@ -798,7 +798,7 @@ export async function backfillV4RetrievalUnits(
   options: import("@org-brain/contracts").RetrievalBackfillOptions
 ) {
   const limit = parseLimitParam(options.limit, { field: "limit", min: 1, max: 50, fallback: 25 });
-  const checkpoint = options.cursor === undefined || options.cursor === null
+  const checkpoint = !options.repairOnly && options.cursor == null
     ? await env.OPEN_BRAIN_DB.prepare(
         `SELECT cursor, processed_memories, projected_units
          FROM retrieval_projection_v4_backfills
@@ -813,10 +813,17 @@ export async function backfillV4RetrievalUnits(
   const rows = await env.OPEN_BRAIN_DB.prepare(
     `SELECT id, tenant_id, project_id, content, summary, source_refs_json,
             created_at, updated_at, valid_from, valid_until, content_hash, current_version
-     FROM memories
+     FROM memories AS m
      WHERE tenant_id = ? AND id > ?
        AND (? IS NULL OR project_id = ?)
        AND (lifecycle_state IS NULL OR lifecycle_state != 'suppressed')
+       ${options.repairOnly ? `AND COALESCE(m.lifecycle_state, 'active') = 'active' AND m.deleted_at IS NULL
+         AND (
+           NOT EXISTS (SELECT 1 FROM memory_retrieval_units_v4 AS u
+             WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id)
+           OR EXISTS (SELECT 1 FROM memory_retrieval_units_v4 AS u
+             WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id AND u.extraction_state = 'degraded')
+         )` : ""}
      ORDER BY id
      LIMIT ?`
   ).bind(
@@ -841,6 +848,7 @@ export async function backfillV4RetrievalUnits(
   }>();
   let projectedUnits = 0;
   const unitHashes: string[] = [];
+  const repairIndex = options.repairOnly ? getV4SemanticRetrievalIndex(env) : null;
   for (const row of rows.results) {
     let sourceReferences: MemorySourceReference[] = [];
     try {
@@ -892,8 +900,21 @@ export async function backfillV4RetrievalUnits(
         ).bind(unit.id, unit.memory_id, unit.tenant_id, unit.text)
       );
     }
-    for (let offset = 0; offset < statements.length; offset += 50) {
-      await env.OPEN_BRAIN_DB.batch(statements.slice(offset, offset + 50));
+    if (options.repairOnly) {
+      if (repairIndex) {
+        const previous = await env.OPEN_BRAIN_DB.prepare(
+          "SELECT id FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
+        ).bind(row.tenant_id, row.id).all<{ id: string }>();
+        const newIds = new Set(units.map(({ id }) => id));
+        await repairIndex.upsert(units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at })));
+        await repairIndex.remove(row.tenant_id, previous.results.map(({ id }) => id).filter((id) => !newIds.has(id)));
+      }
+      // Keep a memory eligible for repair on retry if indexing or D1 fails.
+      await env.OPEN_BRAIN_DB.batch(statements);
+    } else {
+      for (let offset = 0; offset < statements.length; offset += 50) {
+        await env.OPEN_BRAIN_DB.batch(statements.slice(offset, offset + 50));
+      }
     }
     projectedUnits += units.length;
   }
@@ -907,12 +928,15 @@ export async function backfillV4RetrievalUnits(
   ).then((value) =>
     [...new Uint8Array(value)].map((byte) => byte.toString(16).padStart(2, "0")).join("")
   );
-  const vectorize = await syncMemoryIdsToV4SemanticIndex(
+  const vectorize = options.repairOnly ? {
+    available: Boolean(repairIndex), provider: repairIndex ? `${repairIndex.provider}:hybrid_v4` : null,
+    indexed: repairIndex ? projectedUnits : 0
+  } : await syncMemoryIdsToV4SemanticIndex(
     env,
     options.tenantId,
     rows.results.map((row) => row.id)
   );
-  await env.OPEN_BRAIN_DB.prepare(
+  if (!options.repairOnly) await env.OPEN_BRAIN_DB.prepare(
     `INSERT INTO retrieval_projection_v4_backfills(
        tenant_id, project_id, cursor, processed_memories, projected_units,
        unit_digest, state, updated_at

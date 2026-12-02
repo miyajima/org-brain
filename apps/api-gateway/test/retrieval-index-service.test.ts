@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
+import { memoryD1Fixture } from "./fixtures/memory-d1";
 import {
   CloudflareVectorRetrievalIndex,
   EMBEDDING_MODEL_V3,
@@ -7,6 +9,72 @@ import {
   rerankV3MemoryCandidates,
   syncMemoryIdsToSemanticIndexes
 } from "../src/retrieval-index-service";
+
+describe("targeted v4 repair over the operations API", () => {
+  it("repairs only unprojected and degraded active memories and preserves the full backfill checkpoint", async () => {
+    const { env, sql } = memoryD1Fixture();
+    const run = vi.fn(async (model: string, input: { text?: string[] }) => {
+      if (model === EMBEDDING_MODEL_V3) return { data: input.text?.map(() => [0.1, 0.2, 0.3]) };
+      return { response: { synopsis: "A checksum is required.", units: [{
+        text: "Rollback requires a checksum.", unit_type: "atomic"
+      }] } };
+    });
+    const upsert = vi.fn(async () => ({ mutationId: "test-upsert" }));
+    const deleteByIds = vi.fn(async () => ({ mutationId: "test-delete" }));
+    Object.assign(env, {
+      API_TENANT_POLICY_JSON: JSON.stringify({ keys: [{ key: "fixture-key", principal: "user:admin", tenants: ["default"], role: "tenant_admin" }] }),
+      API_RATE_LIMITER: { async limit() { return { success: true }; } },
+      AI: { run }, MEMORY_VECTOR_INDEX_V3: { upsert, deleteByIds }
+    });
+    const http = (path: string, body?: object) => worker.fetch(new Request(`https://fixture.test${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { "x-api-key": "fixture-key", "content-type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    }), env, { waitUntil() {} } as unknown as ExecutionContext);
+    try {
+      for (const [id, project, state, deleted] of [
+        ["a-unprojected", "repair", "active", null], ["b-degraded", "repair", "active", null],
+        ["c-ready", "repair", "active", null], ["d-other", "other", "active", null],
+        ["e-suppressed", "repair", "suppressed", null], ["f-deleted", "repair", "active", 3]
+      ]) {
+        sql.prepare(`INSERT INTO memories(id, tenant_id, project_id, content, source, created_at, lifecycle_state, deleted_at)
+          VALUES(?, 'default', ?, 'Rollback requires a checksum.', 'test', 1, ?, ?)`).run(id, project, state, deleted);
+      }
+      for (const [id, memory, state] of [["old-degraded", "b-degraded", "degraded"], ["still-ready", "c-ready", "ready"]]) {
+        sql.prepare(`INSERT INTO memory_retrieval_units_v4(id, memory_id, tenant_id, project_id, unit_type,
+          text, content_hash, extractor, extractor_version, extraction_state, created_at)
+          VALUES(?, ?, 'default', 'repair', 'atomic', 'Old projection', 'hash', 'test', '1', ?, 1)`).run(id, memory, state);
+      }
+      sql.exec(`INSERT INTO retrieval_projection_v4_backfills(tenant_id, project_id, cursor, state, updated_at)
+        VALUES('default', 'repair', 'old-checkpoint', 'complete', 1)`);
+      const preflight = await http("/v1/ops/status?tenant_id=default");
+      expect(preflight.status).toBe(200);
+      expect(await preflight.json()).toMatchObject({ data: { retrieval: { v4_repair_backfill_supported: true } } });
+      const endpoint = "/v1/retrieval-index/v4/backfill";
+      const body = { tenant_id: "default", project_id: "repair", repair_only: true };
+      const batch = await http(endpoint, { ...body, cursor: "", limit: 1 });
+      const first = await batch.json();
+      expect(batch.status, JSON.stringify(first)).toBe(200);
+      expect(first).toMatchObject({ data: { processed_memories: 1, next_cursor: "a-unprojected", done: false } });
+      const second = await http(endpoint, { ...body, cursor: "a-unprojected", limit: 2 });
+      expect(await second.json()).toMatchObject({ data: { processed_memories: 1, next_cursor: "b-degraded", done: true } });
+      const units = sql.prepare("SELECT id, memory_id, extractor, extraction_state FROM memory_retrieval_units_v4 ORDER BY memory_id").all();
+      expect([...new Set(units.map((unit: { memory_id: string }) => unit.memory_id))])
+        .toEqual(["a-unprojected", "b-degraded", "c-ready"]);
+      expect(units.filter((unit: { id: string }) => unit.id !== "still-ready")
+        .every((unit: { extractor: string; extraction_state: string }) =>
+          unit.extractor === "workers-ai" && unit.extraction_state === "ready")).toBe(true);
+      expect(sql.prepare("SELECT COUNT(*) AS n FROM memory_retrieval_units_v4_fts WHERE memory_id = 'b-degraded'").get()?.n)
+        .toBeGreaterThan(0);
+      expect(upsert).toHaveBeenCalledTimes(2);
+      expect(deleteByIds).toHaveBeenCalledWith(["old-degraded"]);
+      expect(sql.prepare("SELECT cursor FROM retrieval_projection_v4_backfills WHERE project_id = 'repair'").get()?.cursor)
+        .toBe("old-checkpoint");
+    } finally {
+      sql.close();
+    }
+  });
+});
 
 describe("CloudflareVectorRetrievalIndex", () => {
   it("returns the legacy, V3, and V4 projection contracts together", async () => {

@@ -1,14 +1,20 @@
-import { buildRetrievalUnitsV4, sha256, type RetrievalProjectionJob } from "@org-brain/shared";
+import {
+  buildRetrievalUnitsV4, parseWorkersAiExtraction, RETRIEVAL_V4_GEMINI_MODEL, sha256,
+  WORKERS_AI_EXTRACTION_MODEL, workersAiExtractionInput, type RetrievalProjectionJob
+} from "@org-brain/shared";
 
-const EXTRACTION_MODEL = "gemini-3.5-flash-lite";
 const EMBEDDING_MODEL = "@cf/qwen/qwen3-embedding-0.6b" as const;
 const ATOMIC_TYPES = new Set(["fact", "update", "preference", "event", "quantity"]);
+const SPEAKERS = ["user", "assistant", "system", "tool", "unknown"] as const;
+type Speaker = typeof SPEAKERS[number];
 
 type Env = {
   OPEN_BRAIN_DB: D1Database;
   MEMORY_VECTOR_INDEX_V3: Vectorize;
   AI: Ai;
   GEMINI_API_KEY?: string;
+  RETRIEVAL_V4_EXTRACTOR_MODEL?: string;
+  WORKERS_AI_EXTRACTION_MODEL?: string;
 };
 
 type StoredMemory = {
@@ -30,7 +36,7 @@ type StoredMemory = {
 type ExtractedAtomicUnit = {
   type: string;
   text: string;
-  speaker?: string | null;
+  speaker?: Speaker | null;
   event_at?: string | null;
   subject?: string;
   predicate?: string;
@@ -50,27 +56,17 @@ function asObject(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function parseExtractionResponse(value: unknown): ExtractionPayload {
-  const root = asObject(value);
-  const candidates = Array.isArray(root?.candidates) ? root.candidates : [];
-  const candidate = asObject(candidates[0]);
-  const content = asObject(candidate?.content);
-  const parts = Array.isArray(content?.parts) ? content.parts : [];
-  const part = asObject(parts[0]);
-  if (typeof part?.text !== "string") throw new Error("Gemini returned no structured extraction");
-  const parsed = JSON.parse(part.text) as unknown;
-  const payload = asObject(parsed);
-  if (!payload) throw new Error("Gemini extraction was not an object");
+function normalizeExtraction(payload: Record<string, unknown> | null): ExtractionPayload {
   return {
-    synopsis: typeof payload.synopsis === "string" ? payload.synopsis.trim().slice(0, 4_000) : "",
-    atoms: (Array.isArray(payload.atoms) ? payload.atoms : [])
+    synopsis: typeof payload?.synopsis === "string" ? payload.synopsis.trim().slice(0, 4_000) : "",
+    atoms: (Array.isArray(payload?.atoms) ? payload.atoms : [])
       .flatMap<ExtractedAtomicUnit>((value) => {
         const atom = asObject(value);
         if (!atom || typeof atom.text !== "string" || typeof atom.type !== "string") return [];
         return [{
           type: atom.type,
           text: atom.text.trim().slice(0, 8_000),
-          speaker: typeof atom.speaker === "string" ? atom.speaker : null,
+          speaker: SPEAKERS.find((speaker) => speaker === atom.speaker) ?? null,
           event_at: typeof atom.event_at === "string" ? atom.event_at : null,
           subject: typeof atom.subject === "string" ? atom.subject : "unknown",
           predicate: typeof atom.predicate === "string" ? atom.predicate : "mentions",
@@ -84,15 +80,16 @@ function parseExtractionResponse(value: unknown): ExtractionPayload {
   };
 }
 
-async function extract(memory: StoredMemory, apiKey: string): Promise<ExtractionPayload> {
+async function extractWithGemini(memory: StoredMemory, apiKey: string, model: string): Promise<ExtractionPayload> {
   const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${EXTRACTION_MODEL}:generateContent`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-goog-api-key": apiKey
       },
+      signal: AbortSignal.timeout(20_000),
       body: JSON.stringify({
         contents: [{
           role: "user",
@@ -147,7 +144,36 @@ async function extract(memory: StoredMemory, apiKey: string): Promise<Extraction
     }
   );
   if (!response.ok) throw new Error(`Gemini extraction failed: HTTP ${response.status}`);
-  return parseExtractionResponse(await response.json());
+  const payload = await response.json() as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const text = payload.candidates?.[0]?.content?.parts?.[0]?.text;
+  return normalizeExtraction(text ? asObject(JSON.parse(text)) : null);
+}
+
+async function extract(memory: StoredMemory, env: Env) {
+  if (env.GEMINI_API_KEY) {
+    const model = env.RETRIEVAL_V4_EXTRACTOR_MODEL?.trim() || RETRIEVAL_V4_GEMINI_MODEL;
+    const payload = await extractWithGemini(memory, env.GEMINI_API_KEY, model).catch(() => null);
+    if (payload?.atoms.length) return { payload, extractor: model, version: "1", degradedReason: null };
+  }
+  if (env.AI) {
+    const model = env.WORKERS_AI_EXTRACTION_MODEL?.trim() || WORKERS_AI_EXTRACTION_MODEL;
+    try {
+      const output = await env.AI.run(model as keyof AiModels, workersAiExtractionInput([
+        'Use {"synopsis":"...","atoms":[{"type":"fact","text":"...","subject":"...","predicate":"...","object":"...","polarity":"positive","domain":"..."}]}.',
+        "Use fact, update, preference, event, or quantity as type. Include speaker and ISO 8601 event_at when known."
+      ].join("\n"), memory));
+      const payload = normalizeExtraction(parseWorkersAiExtraction(output));
+      if (payload.atoms.length) return { payload, extractor: "workers-ai", version: model, degradedReason: null };
+    } catch {
+      // Keep provider responses and exception details out of persisted diagnostics.
+    }
+  }
+  return {
+    payload: { synopsis: (memory.summary?.trim() || memory.content.trim()).slice(0, 4_000), atoms: [] },
+    extractor: "deterministic", version: "1", degradedReason: "structured_extractor_unavailable"
+  };
 }
 
 function eventTimestamp(value: string | null | undefined, fallback: number): number {
@@ -198,18 +224,7 @@ async function project(job: RetrievalProjectionJob, env: Env): Promise<void> {
     `SELECT id FROM memory_retrieval_units_v4
      WHERE tenant_id = ? AND memory_id = ?`
   ).bind(row.tenant_id, row.id).all<{ id: string }>();
-  let degradedReason: string | null = null;
-  let extraction: ExtractionPayload;
-  try {
-    if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not configured");
-    extraction = await extract(row, env.GEMINI_API_KEY);
-  } catch (error) {
-    degradedReason = (error instanceof Error ? error.message : String(error)).slice(0, 500);
-    extraction = {
-      synopsis: (row.summary?.trim() || row.content.trim()).slice(0, 4_000),
-      atoms: []
-    };
-  }
+  const { payload: extraction, extractor, version, degradedReason } = await extract(row, env);
   const extractionState = degradedReason ? "degraded" : "ready";
   const candidates: Array<ExtractedAtomicUnit & { type: string }> = [
     ...(extraction.synopsis ? [{ type: "synopsis", text: extraction.synopsis, speaker: null, event_at: null }] : []),
@@ -237,7 +252,7 @@ async function project(job: RetrievalProjectionJob, env: Env): Promise<void> {
   }
   const structuredUnits: Array<{
     text: string;
-    speaker: "user" | "assistant" | "system" | "tool" | "unknown" | null;
+    speaker: Speaker | null;
     unit_type: "atomic" | "profile" | "ledger" | "timeline";
     event_at: number;
     metadata: Record<string, unknown>;
@@ -254,7 +269,7 @@ async function project(job: RetrievalProjectionJob, env: Env): Promise<void> {
     };
     const atomic = {
       text: atom.text,
-      speaker: atom.speaker as "user" | "assistant" | "system" | "tool" | "unknown" | null,
+      speaker: atom.speaker ?? null,
       unit_type: "atomic" as const,
       event_at: eventAt,
       metadata
@@ -324,7 +339,7 @@ async function project(job: RetrievalProjectionJob, env: Env): Promise<void> {
         unit.id, unit.memory_id, unit.tenant_id, unit.project_id, unit.unit_type,
         unit.speaker, unit.text, unit.event_at, unit.valid_from, unit.valid_until,
         unit.source_ref_json, null, null, unit.content_hash,
-        EXTRACTION_MODEL, "1", extractionState, degradedReason, unit.created_at
+        extractor, version, extractionState, degradedReason, unit.created_at
       ),
       env.OPEN_BRAIN_DB.prepare(
         "INSERT INTO memory_retrieval_units_fts(unit_id, memory_id, tenant_id, text) VALUES(?,?,?,?)"
@@ -344,8 +359,10 @@ async function project(job: RetrievalProjectionJob, env: Env): Promise<void> {
         unit.id, unit.memory_id, unit.tenant_id, unit.project_id, unit.unit_type,
         unit.speaker, unit.text, unit.event_at, unit.valid_from, unit.valid_until,
         unit.source_ref_json, unit.source_span_start, unit.source_span_end,
-        unit.content_hash, unit.metadata_json, unit.segment_id, unit.extractor,
-        unit.extractor_version, extractionState, degradedReason, unit.created_at
+        unit.content_hash, unit.metadata_json, unit.segment_id,
+        extractor === "workers-ai" ? extractor : unit.extractor,
+        extractor === "workers-ai" ? version : unit.extractor_version,
+        extractionState, degradedReason, unit.created_at
       ),
       env.OPEN_BRAIN_DB.prepare(
         "INSERT INTO memory_retrieval_units_v4_fts(unit_id, memory_id, tenant_id, text) VALUES(?,?,?,?)"

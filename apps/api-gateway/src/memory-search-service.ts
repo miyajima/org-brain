@@ -410,7 +410,7 @@ async function searchStableRetrievalUnits(
 export async function searchMemories(
   env: Env,
   rawBody: unknown,
-  options: PrincipalActorOptions = {}
+  options: PrincipalActorOptions & { includeShared?: boolean; recordRetrievalTelemetry?: boolean } = {}
 ): Promise<MemorySearchResponse> {
   const parsedRequest = parseSearchRequest(rawBody);
   const scope = (rawBody as { scope?: string }).scope;
@@ -429,8 +429,7 @@ export async function searchMemories(
   );
   const filters = parseSearchFilters(rawBody);
   const hasFilters = Object.values(filters).some(Boolean);
-  // A request explicitly scoped to the caller's own records excludes shared data.
-  const sharedPending = scope === "mine" ? null : startAllTenantSearch<{
+  const sharedPending = scope === "mine" || options.includeShared === false ? null : startAllTenantSearch<{
     id: string; created_at: number; summary: string | null; content_preview: string;
     source: string; kind: MemoryKind; current_version: number; source_refs_json: string | null;
   }>(env, { ...parsedRequest, kind: "memory", limit: hasFilters ? Math.min(80, publicLimit * 4) : publicLimit }).then(async (rows) => {
@@ -515,6 +514,9 @@ export async function searchMemories(
   let queryHashPromise: Promise<string> | null = null;
   const getQueryHash = () => queryHashPromise ??= sha256(request.q);
   const attachUsage = async (response: MemorySearchResponse): Promise<MemorySearchResponse> => {
+    if (options.recordRetrievalTelemetry !== false) {
+      await bestEffortMarkMemoryResultsAccessed(env, request.tenantId, response.results.map((item) => item.id));
+    }
     if ((useFlags.context || useFlags.ranking) && options.actorPrincipal) {
       const ranked = await memoryUseService(env, request.tenantId, options.actorPrincipal,()=>request.at??Date.now(),request).search({
         query:request.q,project_id:request.projectId,work_type:request.workType,task_id:request.taskId,
@@ -662,6 +664,7 @@ export async function searchMemories(
     }
     const primaryLatency = performance.now() - startedAt;
     if (
+      options.recordRetrievalTelemetry !== false &&
       !explicitGenerationRequested &&
       selectedAssignment?.shadow_generation_id &&
       selectedAssignment.shadow_generation_id !== selectedGeneration.id &&
@@ -728,11 +731,6 @@ export async function searchMemories(
         // Shadow telemetry is best-effort and never breaks active retrieval.
       });
     }
-    await bestEffortMarkMemoryResultsAccessed(
-      env,
-      request.tenantId,
-      response.results.map((item) => item.id)
-    );
     return attachUsage(response);
   }
   const widenedLimit = Math.max(request.limit, 20);
@@ -807,6 +805,7 @@ export async function searchMemories(
     });
   }
   if (
+    options.recordRetrievalTelemetry !== false &&
     env.HYBRID_V3_MODE === "shadow" &&
     request.searchMode !== "hybrid_v3" &&
     shouldRunRetrievalShadow(env.HYBRID_V3_SHADOW_SAMPLE_RATE, shadowSampleKey)
@@ -858,6 +857,7 @@ export async function searchMemories(
     });
   }
   if (
+    options.recordRetrievalTelemetry !== false &&
     env.HYBRID_V4_MODE === "shadow" &&
     request.searchMode !== "hybrid_v4" &&
     shouldRunRetrievalShadow(env.HYBRID_V4_SHADOW_SAMPLE_RATE, shadowSampleKey)
@@ -950,7 +950,6 @@ export async function searchMemories(
         top_result_ranks: results.map((item) => item.score)
       }
     };
-    await bestEffortMarkMemoryResultsAccessed(env, request.tenantId, response.results.map((item) => item.id));
     return attachUsage(response);
   }
 
@@ -966,7 +965,6 @@ export async function searchMemories(
       top_result_ranks: filteredResults.map((item) => item.score)
     }
   };
-  await bestEffortMarkMemoryResultsAccessed(env, request.tenantId, filteredResults.map((item) => item.id));
   return attachUsage(response);
 }
 

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { createDecisionMemory, confirmDecisionMemory, enrichContext } from "../src/context-engine-service";
 import { handleOrgBrainMcpRequest } from "../src/mcp";
+import { sendAgentMessage } from "../src/agent-message-service";
 import { memoryD1Fixture } from "./fixtures/memory-d1";
 
 it("supplies confirmation details for a teammate's and the current user's past decisions through Cloud MCP", async () => {
@@ -62,9 +63,15 @@ it("supplies confirmation details for a teammate's and the current user's past d
     const future = await save({ title: "将来の通知切替", valid_from: Date.now() + 60_000 });
     const unrelated = await save({ title: "税率表の更新", decision: "税率を更新する", rationale: "税制が改定されたため", constraints: [], rejected_alternatives: [] });
     const unreviewed = await save({ title: "未確認の通知切替" }, false);
+    const handoff = await sendAgentMessage(env, {
+      tenant_id: tenant, project_id: project, target_type: "project", target_key: project,
+      body: "通知の自動切替が必須という未確定の引き継ぎ。",
+      metadata: { schema: "orgbrain-handoff-v1", decisions: [{ decision: "必ず自動切替を使う" }] }
+    }, { principal: recorder });
 
     for (const viewer of [author, "user:carol"]) {
       const response = await call(viewer);
+      expect(response.activeHandoffs).toEqual([expect.objectContaining({ message_id: handoff.message_id })]);
       const entries = response.decisionContext as Array<Record<string, unknown>>;
       expect(entries.find(entry => entry.id === id)).toMatchObject({
         decision: "手動で通知を切り替える", rationale: "切り戻し手順が未検証だったため",
@@ -80,6 +87,12 @@ it("supplies confirmation details for a teammate's and the current user's past d
       expect(entries.find(entry => entry.id === unreadableSource)).not.toHaveProperty("confirmationCandidate");
       expect(entries.find(entry => entry.id === future)).not.toHaveProperty("confirmationCandidate");
       expect(entries.find(entry => entry.id === unrelated)?.confirmationCandidate).toBeUndefined();
+    }
+
+    const withoutHandoff = await call(author, { ...request, include_handoffs: false });
+    const withHandoff = await call(author);
+    for (const field of ["decisionContext", "confidence", "requiresHumanReview", "conflicts"]) {
+      expect(withHandoff[field]).toEqual(withoutHandoff[field]);
     }
 
     const ordinary = await enrichContext(env, request, { principal: author, recordUsage: false });

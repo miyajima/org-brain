@@ -239,6 +239,7 @@ export async function getOperationsStatus(env: Env, tenantId: string) {
       };
     }),
     retrieval: {
+      v4_repair_backfill_supported: true,
       semantic_configured: Boolean(env.AI && env.MEMORY_VECTOR_INDEX),
       hybrid_v3_configured: Boolean(env.AI && env.MEMORY_VECTOR_INDEX_V3),
       hybrid_v4_mode: featureMode(env.HYBRID_V4_MODE),

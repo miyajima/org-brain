@@ -20,7 +20,7 @@ import { searchMemories } from "../src/memory-search-service";
 
 const search = vi.mocked(searchMemories);
 
-function database(units: Array<Record<string, unknown>> = []) {
+function database(units: Array<Record<string, unknown>> = [], originalText?: string) {
   const statement = {
     bind() {
       return this;
@@ -38,7 +38,7 @@ function database(units: Array<Record<string, unknown>> = []) {
           if (query.includes("FROM memories m")) {
             const result: Awaited<ReturnType<typeof searchMemories>> | undefined = await search.mock.results.at(-1)?.value;
             return { results: result?.results.map((hit) => ({
-              id: hit.id, content: hit.content_preview, current_version: hit.current_version
+              id: hit.id, content: originalText ?? hit.content_preview, current_version: hit.current_version
             })) ?? [] };
           }
           return { results: [] };
@@ -274,5 +274,23 @@ describe("retrieveMemoryContext", () => {
     expect(response.evidence_bundle.abstention_recommended).toBe(true);
     expect(response.evidence_bundle.answer_template).toBe("abstention");
     expect(response.results).toEqual([]);
+  });
+
+  it.each([true, false])("injects degraded or unprojected evidence in on mode (projected: %s)", async (projected) => {
+    const original = "The OAuth policy requires a short-lived token.";
+    const units = projected ? [{
+      memory_id: "latest", unit_type: "atomic", text: "The OAuth policy expires tokens in five minutes.",
+      extraction_state: "degraded", metadata_json: JSON.stringify({ source_memory_id: "latest", source_version: 1 })
+    }] : [];
+    search.mockResolvedValue(searchPayload([
+      hit("latest", { lexical: 1, semantic: null }, { content_preview: "stale preview", created_at: 2 })
+    ], false) as never);
+    const response = await retrieveMemoryContext({
+      OPEN_BRAIN_DB: database(units, original), EVIDENCE_DISPOSITION_MODE: "on"
+    } as never, { q: "oauth policy", top_k: 1 });
+    expect(response.results.map(item => item.id)).toEqual(["latest"]);
+    expect(response.evidence_bundle.abstention_recommended).toBe(false);
+    expect(response.evidence_bundle.answer_guidance.response_mode).toBe("answer_with_warning");
+    expect(response.evidence_bundle.evidence).toEqual([expect.objectContaining({ text: units[0]?.text ?? original })]);
   });
 });

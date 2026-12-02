@@ -84,6 +84,7 @@ export type Env = {
   VERIFIED_INGESTION_MODE?: "off" | "shadow" | "beta" | "on";
   VERIFIED_AUTO_PROMOTE?: "off" | "on";
   RETRIEVAL_V4_EXTRACTOR_MODEL?: string;
+  WORKERS_AI_EXTRACTION_MODEL?: string;
   API_RATE_LIMITER?: RateLimit;
   API_RATE_LIMIT_FAIL_OPEN?: "true" | "false";
   LOCAL_DEV_MODE?: "true" | "false";
