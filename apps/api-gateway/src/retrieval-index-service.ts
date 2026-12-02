@@ -1,6 +1,7 @@
 import { parseLimitParam } from "./request-value-utils";
 import {
   buildRetrievalUnits,
+  HttpError,
   type MemorySourceReference,
   type RetrievalIndex,
   type RetrievalIndexDocument,
@@ -17,6 +18,14 @@ export const RERANKER_MODEL_V3 = "@cf/baai/bge-reranker-base" as const;
 const BATCH_SIZE = 16;
 const DELETE_BATCH_SIZE = 100;
 const UPSERT_CONCURRENCY = 3;
+const V4_REPAIR_LEASE_MS = 10 * 60_000;
+const V4_REPAIR_ELIGIBLE = `COALESCE(m.lifecycle_state, 'active') = 'active' AND m.deleted_at IS NULL
+  AND (
+    NOT EXISTS (SELECT 1 FROM memory_retrieval_units_v4 u
+      WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id)
+    OR EXISTS (SELECT 1 FROM memory_retrieval_units_v4 u
+      WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id AND u.extraction_state = 'degraded')
+  )`;
 
 function extractEmbeddings(output: unknown): number[][] {
   if (!output || typeof output !== "object") {
@@ -795,6 +804,36 @@ export async function backfillV3RetrievalUnits(
   };
 }
 
+async function claimV4Repair(env: Env, tenantId: string, memoryId: string) {
+  const leaseId = crypto.randomUUID();
+  const now = Date.now();
+  const lease = await env.OPEN_BRAIN_DB.prepare(
+    `INSERT INTO retrieval_projection_v4_repair_leases(tenant_id, memory_id, lease_id, lease_expires_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(tenant_id, memory_id) DO UPDATE
+       SET lease_id = excluded.lease_id, lease_expires_at = excluded.lease_expires_at
+       WHERE retrieval_projection_v4_repair_leases.lease_expires_at <= ?
+     RETURNING lease_id`
+  ).bind(tenantId, memoryId, leaseId, now + V4_REPAIR_LEASE_MS, now).first();
+  if (!lease) throw new HttpError(409, "retrieval_repair_in_progress", "Retrieval repair is already running for a memory in this batch");
+  return {
+    async refresh() {
+      const now = Date.now();
+      const refreshed = await env.OPEN_BRAIN_DB.prepare(
+        `UPDATE retrieval_projection_v4_repair_leases SET lease_expires_at = ?
+         WHERE tenant_id = ? AND memory_id = ? AND lease_id = ? AND lease_expires_at > ?
+         RETURNING lease_id`
+      ).bind(now + V4_REPAIR_LEASE_MS, tenantId, memoryId, leaseId, now).first();
+      if (!refreshed) throw new HttpError(409, "retrieval_repair_lease_expired", "Retrieval repair lease expired; retry this batch");
+    },
+    async release() {
+      await env.OPEN_BRAIN_DB.prepare(
+        "DELETE FROM retrieval_projection_v4_repair_leases WHERE tenant_id = ? AND memory_id = ? AND lease_id = ?"
+      ).bind(tenantId, memoryId, leaseId).run();
+    }
+  };
+}
+
 export async function backfillV4RetrievalUnits(
   env: Env,
   options: import("@org-brain/contracts").RetrievalBackfillOptions
@@ -819,13 +858,7 @@ export async function backfillV4RetrievalUnits(
      WHERE tenant_id = ? AND id > ?
        AND (? IS NULL OR project_id = ?)
        AND (lifecycle_state IS NULL OR lifecycle_state != 'suppressed')
-       ${options.repairOnly ? `AND COALESCE(m.lifecycle_state, 'active') = 'active' AND m.deleted_at IS NULL
-         AND (
-           NOT EXISTS (SELECT 1 FROM memory_retrieval_units_v4 AS u
-             WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id)
-           OR EXISTS (SELECT 1 FROM memory_retrieval_units_v4 AS u
-             WHERE u.tenant_id = m.tenant_id AND u.memory_id = m.id AND u.extraction_state = 'degraded')
-         )` : ""}
+       ${options.repairOnly ? `AND ${V4_REPAIR_ELIGIBLE}` : ""}
      ORDER BY id
      LIMIT ?`
   ).bind(
@@ -853,87 +886,107 @@ export async function backfillV4RetrievalUnits(
   const repairIndex = options.repairOnly ? getV4SemanticRetrievalIndex(env) : null;
   const pendingIndexReason = "semantic_index_pending";
   for (const row of rows.results) {
-    let sourceReferences: MemorySourceReference[] = [];
+    const lease = options.repairOnly ? await claimV4Repair(env, row.tenant_id, row.id) : null;
     try {
-      const parsed = JSON.parse(row.source_refs_json || "[]");
-      if (Array.isArray(parsed)) sourceReferences = parsed as MemorySourceReference[];
-    } catch {
-      sourceReferences = [];
-    }
-    const units = await extractRetrievalUnitsV4(env, {
-      id: row.id,
-      current_version: row.current_version,
-      tenant_id: row.tenant_id,
-      project_id: row.project_id,
-      content: row.content,
-      summary: row.summary,
-      created_at: row.created_at,
-      updated_at: row.updated_at ?? row.created_at,
-      valid_from: row.valid_from,
-      valid_until: row.valid_until,
-      source_references: sourceReferences
-    });
-    const statements: D1PreparedStatement[] = [
-      env.OPEN_BRAIN_DB.prepare(
-        "DELETE FROM memory_retrieval_units_v4_fts WHERE tenant_id = ? AND memory_id = ?"
-      ).bind(row.tenant_id, row.id),
-      env.OPEN_BRAIN_DB.prepare(
-        "DELETE FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
-      ).bind(row.tenant_id, row.id)
-    ];
-    for (const unit of units) {
-      unitHashes.push(unit.content_hash);
-      const pendingIndex = repairIndex && unit.extraction_state === "ready";
-      statements.push(
-        env.OPEN_BRAIN_DB.prepare(
-          `INSERT INTO memory_retrieval_units_v4(
-            id, memory_id, tenant_id, project_id, unit_type, speaker, text,
-            event_at, valid_from, valid_until, source_ref_json, source_span_start,
-            source_span_end, content_hash, metadata_json, segment_id, extractor,
-            extractor_version, extraction_state, degraded_reason, created_at
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-        ).bind(
-          unit.id, unit.memory_id, unit.tenant_id, unit.project_id, unit.unit_type,
-          unit.speaker, unit.text, unit.event_at, unit.valid_from, unit.valid_until,
-          unit.source_ref_json, unit.source_span_start, unit.source_span_end,
-          unit.content_hash, unit.metadata_json, unit.segment_id, unit.extractor,
-          unit.extractor_version, pendingIndex ? "degraded" : unit.extraction_state,
-          pendingIndex ? pendingIndexReason : unit.degraded_reason, unit.created_at
-        ),
-        env.OPEN_BRAIN_DB.prepare(
-          "INSERT INTO memory_retrieval_units_v4_fts(unit_id, memory_id, tenant_id, text) VALUES(?,?,?,?)"
-        ).bind(unit.id, unit.memory_id, unit.tenant_id, unit.text)
-      );
-    }
-    if (options.repairOnly) {
-      if (repairIndex) {
-        const previous = await env.OPEN_BRAIN_DB.prepare(
-          "SELECT id FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
-        ).bind(row.tenant_id, row.id).all<{ id: string }>();
-        const newIds = new Set(units.map(({ id }) => id));
-        await repairIndex.remove(row.tenant_id, previous.results.map(({ id }) => id).filter((id) => !newIds.has(id)));
-      }
-      // Persist the new IDs before any vector upsert. A failed upsert leaves the
-      // memory eligible for repair and supplies the IDs to clean up on retry.
-      await env.OPEN_BRAIN_DB.batch(statements);
-      if (repairIndex) {
-        await repairIndex.upsert(units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at })));
-        const readyIds = units.filter((unit) => unit.extraction_state === "ready").map(({ id }) => id);
-        if (readyIds.length > 0) {
-          await env.OPEN_BRAIN_DB.prepare(
-            `UPDATE memory_retrieval_units_v4
-             SET extraction_state = 'ready', degraded_reason = NULL
-             WHERE tenant_id = ? AND memory_id = ? AND degraded_reason = ?
-               AND id IN (SELECT value FROM json_each(?))`
-          ).bind(row.tenant_id, row.id, pendingIndexReason, JSON.stringify(readyIds)).run();
+      if (lease) {
+        const current = await env.OPEN_BRAIN_DB.prepare(
+          `SELECT project_id, current_version, content_hash
+           FROM memories m WHERE m.tenant_id = ? AND m.id = ? AND ${V4_REPAIR_ELIGIBLE}`
+        ).bind(row.tenant_id, row.id).first<Pick<typeof row, "project_id" | "current_version" | "content_hash">>();
+        // A prior request may have completed the repair since this batch selected its rows.
+        if (!current) continue;
+        if (current.project_id !== row.project_id || current.current_version !== row.current_version ||
+            current.content_hash !== row.content_hash) {
+          throw new HttpError(409, "retrieval_repair_source_changed", "The memory changed; retry this batch");
         }
       }
-    } else {
-      for (let offset = 0; offset < statements.length; offset += 50) {
-        await env.OPEN_BRAIN_DB.batch(statements.slice(offset, offset + 50));
+      let sourceReferences: MemorySourceReference[] = [];
+      try {
+        const parsed = JSON.parse(row.source_refs_json || "[]");
+        if (Array.isArray(parsed)) sourceReferences = parsed as MemorySourceReference[];
+      } catch {
+        sourceReferences = [];
       }
+      const units = await extractRetrievalUnitsV4(env, {
+        id: row.id,
+        current_version: row.current_version,
+        tenant_id: row.tenant_id,
+        project_id: row.project_id,
+        content: row.content,
+        summary: row.summary,
+        created_at: row.created_at,
+        updated_at: row.updated_at ?? row.created_at,
+        valid_from: row.valid_from,
+        valid_until: row.valid_until,
+        source_references: sourceReferences
+      });
+      await lease?.refresh();
+      const statements: D1PreparedStatement[] = [
+        env.OPEN_BRAIN_DB.prepare(
+          "DELETE FROM memory_retrieval_units_v4_fts WHERE tenant_id = ? AND memory_id = ?"
+        ).bind(row.tenant_id, row.id),
+        env.OPEN_BRAIN_DB.prepare(
+          "DELETE FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
+        ).bind(row.tenant_id, row.id)
+      ];
+      for (const unit of units) {
+        unitHashes.push(unit.content_hash);
+        const pendingIndex = repairIndex && unit.extraction_state === "ready";
+        statements.push(
+          env.OPEN_BRAIN_DB.prepare(
+            `INSERT INTO memory_retrieval_units_v4(
+              id, memory_id, tenant_id, project_id, unit_type, speaker, text,
+              event_at, valid_from, valid_until, source_ref_json, source_span_start,
+              source_span_end, content_hash, metadata_json, segment_id, extractor,
+              extractor_version, extraction_state, degraded_reason, created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          ).bind(
+            unit.id, unit.memory_id, unit.tenant_id, unit.project_id, unit.unit_type,
+            unit.speaker, unit.text, unit.event_at, unit.valid_from, unit.valid_until,
+            unit.source_ref_json, unit.source_span_start, unit.source_span_end,
+            unit.content_hash, unit.metadata_json, unit.segment_id, unit.extractor,
+            unit.extractor_version, pendingIndex ? "degraded" : unit.extraction_state,
+            pendingIndex ? pendingIndexReason : unit.degraded_reason, unit.created_at
+          ),
+          env.OPEN_BRAIN_DB.prepare(
+            "INSERT INTO memory_retrieval_units_v4_fts(unit_id, memory_id, tenant_id, text) VALUES(?,?,?,?)"
+          ).bind(unit.id, unit.memory_id, unit.tenant_id, unit.text)
+        );
+      }
+      if (lease) {
+        if (repairIndex) {
+          const previous = await env.OPEN_BRAIN_DB.prepare(
+            "SELECT id FROM memory_retrieval_units_v4 WHERE tenant_id = ? AND memory_id = ?"
+          ).bind(row.tenant_id, row.id).all<{ id: string }>();
+          const newIds = new Set(units.map(({ id }) => id));
+          await repairIndex.remove(row.tenant_id, previous.results.map(({ id }) => id).filter((id) => !newIds.has(id)));
+        }
+        // Persist the new IDs before any vector upsert. A failed upsert leaves the
+        // memory eligible for repair and supplies the IDs to clean up on retry.
+        await env.OPEN_BRAIN_DB.batch(statements);
+        if (repairIndex) {
+          await lease.refresh();
+          await repairIndex.upsert(units.map((unit) => ({ ...unit, entities: [], updated_at: unit.created_at })));
+          await lease.refresh();
+          const readyIds = units.filter((unit) => unit.extraction_state === "ready").map(({ id }) => id);
+          if (readyIds.length > 0) {
+            await env.OPEN_BRAIN_DB.prepare(
+              `UPDATE memory_retrieval_units_v4
+               SET extraction_state = 'ready', degraded_reason = NULL
+               WHERE tenant_id = ? AND memory_id = ? AND degraded_reason = ?
+                 AND id IN (SELECT value FROM json_each(?))`
+            ).bind(row.tenant_id, row.id, pendingIndexReason, JSON.stringify(readyIds)).run();
+          }
+        }
+      } else {
+        for (let offset = 0; offset < statements.length; offset += 50) {
+          await env.OPEN_BRAIN_DB.batch(statements.slice(offset, offset + 50));
+        }
+      }
+      projectedUnits += units.length;
+    } finally {
+      await lease?.release();
     }
-    projectedUnits += units.length;
   }
   const nextCursor = rows.results.at(-1)?.id ?? cursor;
   const done = rows.results.length < limit;

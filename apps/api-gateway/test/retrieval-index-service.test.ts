@@ -11,11 +11,16 @@ import {
 } from "../src/retrieval-index-service";
 
 describe("targeted v4 repair over the operations API", () => {
-  it.each(["none", "d1", "vectorize"])(
+  it.each(["none", "d1", "vectorize", "overlap", "expired lease"])(
     "repairs only eligible memories and preserves the checkpoint (transient failure: %s)", async (failure) => {
     const { env, sql } = memoryD1Fixture();
     let attempts = 0;
-    let fail = failure !== "none";
+    let vectorWrites = 0;
+    let fail = failure === "d1" || failure === "vectorize";
+    let unblockVectorize!: () => void;
+    let vectorizeStarted!: () => void;
+    const blocked = new Promise<void>((resolve) => { unblockVectorize = resolve; });
+    const started = new Promise<void>((resolve) => { vectorizeStarted = resolve; });
     const run = vi.fn(async (model: string, input: { text?: string[] }) => {
       if (model === EMBEDDING_MODEL_V3) return { data: input.text?.map(() => [0.1, 0.2, 0.3]) };
       attempts += 1;
@@ -25,6 +30,11 @@ describe("targeted v4 repair over the operations API", () => {
     });
     const vectors = new Set(["old-degraded", "still-ready"]);
     const upsert = vi.fn(async (documents: Array<{ id: string }>) => {
+      vectorWrites += 1;
+      if (failure === "overlap" && vectorWrites === 1) {
+        vectorizeStarted();
+        await blocked;
+      }
       for (const { id } of documents) vectors.add(id);
       if (failure === "vectorize" && fail) {
         fail = false;
@@ -77,7 +87,7 @@ describe("targeted v4 repair over the operations API", () => {
       expect(await preflight.json()).toMatchObject({ data: { retrieval: { v4_repair_backfill_supported: true } } });
       const endpoint = "/v1/retrieval-index/v4/backfill";
       const body = { tenant_id: "default", project_id: "repair", repair_only: true };
-      if (failure !== "none") {
+      if (failure === "d1" || failure === "vectorize") {
         const failed = await http(endpoint, { ...body, cursor: "", limit: 1 });
         expect(failed.status).toBe(500);
         const pending = sql.prepare("SELECT extraction_state, degraded_reason FROM memory_retrieval_units_v4 WHERE memory_id = 'a-unprojected'").all();
@@ -85,7 +95,23 @@ describe("targeted v4 repair over the operations API", () => {
         else expect(pending).toEqual([expect.objectContaining({ extraction_state: "degraded", degraded_reason: "semantic_index_pending" }),
           expect.objectContaining({ extraction_state: "degraded", degraded_reason: "semantic_index_pending" })]);
       }
-      const batch = await http(endpoint, { ...body, cursor: "", limit: 1 });
+      if (failure === "expired lease") {
+        sql.prepare(`INSERT INTO retrieval_projection_v4_repair_leases
+          (tenant_id, memory_id, lease_id, lease_expires_at) VALUES('default','a-unprojected','crashed',1)`).run();
+      }
+      const firstRequest = http(endpoint, { ...body, cursor: "", limit: 1 });
+      if (failure === "overlap") {
+        try {
+          await started;
+          const duplicate = await http(endpoint, { ...body, cursor: "", limit: 1 });
+          expect(duplicate.status).toBe(409);
+          expect(await duplicate.json()).toMatchObject({ error: { code: "retrieval_repair_in_progress" } });
+        } finally {
+          unblockVectorize();
+          await firstRequest;
+        }
+      }
+      const batch = await firstRequest;
       const first = await batch.json();
       expect(batch.status, JSON.stringify(first)).toBe(200);
       expect(first).toMatchObject({ data: { processed_memories: 1, next_cursor: "a-unprojected", done: false } });
@@ -102,6 +128,7 @@ describe("targeted v4 repair over the operations API", () => {
       expect(upsert).toHaveBeenCalledTimes(failure === "vectorize" ? 3 : 2);
       expect(deleteByIds).toHaveBeenCalledWith(["old-degraded"]);
       expect([...vectors].sort()).toEqual(units.map((unit: { id: string }) => unit.id).sort());
+      expect(sql.prepare("SELECT COUNT(*) AS n FROM retrieval_projection_v4_repair_leases").get()?.n).toBe(0);
       expect(sql.prepare("SELECT cursor FROM retrieval_projection_v4_backfills WHERE project_id = 'repair'").get()?.cursor)
         .toBe("old-checkpoint");
     } finally {

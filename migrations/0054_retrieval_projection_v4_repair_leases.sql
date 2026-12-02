@@ -1,0 +1,7 @@
+CREATE TABLE retrieval_projection_v4_repair_leases (
+  tenant_id TEXT NOT NULL,
+  memory_id TEXT NOT NULL,
+  lease_id TEXT NOT NULL,
+  lease_expires_at INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, memory_id)
+);
