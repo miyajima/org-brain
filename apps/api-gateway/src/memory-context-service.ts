@@ -13,6 +13,7 @@ import {
   matchesLocalTaskQuery,
   requiresMultipleEvidenceSources,
   retrievalSearchableFilterSql,
+  retrievalUnitMatchesSourceVersion,
   summarizeV4ProjectionHealth,
   type MemoryEvidenceBundle,
   type MemoryProfileResponse,
@@ -38,7 +39,6 @@ type ContextUnitRow = V4ProjectionHealthRow & {
   source_ref_json: string | null;
   source_span_start: number | null;
   source_span_end: number | null;
-  metadata_json: string;
 };
 
 type RetrieveMemoryContextResponse = {
@@ -232,16 +232,12 @@ export async function retrieveMemoryContext(
            AND ${retrievalSearchableFilterSql("m", queryAt, body.include_suppressed === true, readAccess)}`
       ).bind(projectId, tenantId, ...ids).all<ContextMemoryRow>();
   const memoryById = new Map(confidenceRows.results.map(row => [row.id, row]));
-  const grouped = new Map<string, typeof unitRows.results>();
-  for (const unit of unitRows.results) {
+  const currentUnits = unitRows.results.filter((unit) => {
     const memory = memoryById.get(unit.memory_id);
-    if (!memory) continue;
-    try {
-      const source = JSON.parse(unit.metadata_json);
-      if (source?.source_memory_id !== memory.id || source.source_version !== (memory.current_version ?? 1)) continue;
-    } catch {
-      continue;
-    }
+    return memory && retrievalUnitMatchesSourceVersion(unit, memory.current_version ?? 1);
+  });
+  const grouped = new Map<string, ContextUnitRow[]>();
+  for (const unit of currentUnits) {
     const rows = grouped.get(unit.memory_id) ?? [];
     if (rows.length < 8) rows.push(unit);
     grouped.set(unit.memory_id, rows);
@@ -401,7 +397,7 @@ export async function retrieveMemoryContext(
           ...searchRetrieval,
           ...summarizeV4ProjectionHealth(
             new Set(evidence.filter((item) => item.tenant_id !== "all").map((item) => String(item.memory_id))),
-            unitRows.results,
+            currentUnits,
             searchRetrieval.degraded_reasons ?? []
           )
         }

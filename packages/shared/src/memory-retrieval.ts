@@ -785,7 +785,19 @@ function retrievalProviderDegradedReasons(options: MemorySearchOptions): string[
 
 export type V4ProjectionHealthRow = Pick<RetrievalUnitCandidateRow,
   "id" | "memory_id" | "extraction_state" | "degraded_reason" | "extractor_version" | "created_at"
->;
+> & { metadata_json: string };
+
+export function retrievalUnitMatchesSourceVersion(
+  unit: Pick<V4ProjectionHealthRow, "memory_id" | "metadata_json">,
+  currentVersion: number
+): boolean {
+  try {
+    const source = JSON.parse(unit.metadata_json);
+    return source?.source_memory_id === unit.memory_id && source.source_version === currentVersion;
+  } catch {
+    return false;
+  }
+}
 
 export function summarizeV4ProjectionHealth(
   memoryIds: ReadonlySet<string>,
@@ -1338,16 +1350,21 @@ export async function searchTenantRetrievalUnitsV4(
     .map((result) => ({ ...result, score: Number((scores.get(result.id) ?? 0).toFixed(6)) }));
   // The v3 candidate channel reports on its own projections, including candidates
   // that did not make the final v4 result set.
-  const projectionIds = results.map(({ id }) => id);
+  const returnedVersions = new Map(results.map(({ id, current_version }) => [id, current_version ?? 1]));
+  const projectionIds = [...returnedVersions.keys()];
   const projectionRows = projectionIds.length === 0
     ? []
     : (await db.prepare(
-        `SELECT id, memory_id, extraction_state, degraded_reason, extractor_version, created_at
+        `SELECT id, memory_id, metadata_json, extraction_state, degraded_reason, extractor_version, created_at
          FROM memory_retrieval_units_v4
          WHERE tenant_id = ? AND memory_id IN (${projectionIds.map(() => "?").join(",")})
            AND (? IS NULL OR project_id = ?)`
       ).bind(options.tenantId, ...projectionIds, projectId, projectId)
         .all<V4ProjectionHealthRow>()).results;
+  const currentProjections = projectionRows.filter((row) => {
+    const version = returnedVersions.get(row.memory_id);
+    return version !== undefined && retrievalUnitMatchesSourceVersion(row, version);
+  });
   const channelCandidateCounts = Object.fromEntries(
     ["atomic", "profile", "ledger", "timeline", "segment"].map((unitType) => [
       unitType,
@@ -1367,7 +1384,7 @@ export async function searchTenantRetrievalUnitsV4(
       top_result_ranks: results.map((result) => result.score),
       retrieval: {
         ...base.meta.retrieval!,
-        ...summarizeV4ProjectionHealth(new Set(projectionIds), projectionRows, retrievalProviderDegradedReasons(options)),
+        ...summarizeV4ProjectionHealth(new Set(projectionIds), currentProjections, retrievalProviderDegradedReasons(options)),
         parent_candidate_count: base.results.length,
         semantic_candidate_count: semanticHits.length,
         embedding_version: options.semanticProvider ?? null,

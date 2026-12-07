@@ -377,3 +377,50 @@ it("uses only the packed MCP evidence for v4 projection health", async () => {
     expect(outage.evidence_bundle.answer_guidance.response_mode).toBe("answer_with_warning");
   });
 });
+
+it("reports missing current v4 projection when refresh leaves only stale ready units", async () => {
+  await withRetrievalHealthFixture(async ({ env, sql }) => {
+    const call = memoryToolCaller(env, healthTenant);
+    await call(healthPrincipal, "Codex", "orgbrain_memories_upsert", {
+      source: "fixture", items: [{
+        external_key: "stale", project_id: healthProject,
+        summary: "Marigold stale", content: "Marigold stale reports use the SILVER suffix."
+      }]
+    });
+    const { id: memoryId } = sql.prepare("SELECT id FROM memories WHERE tenant_id = ? AND external_key = ?")
+      .get(healthTenant, "stale") as { id: string };
+    sql.prepare("UPDATE memories SET confidence_score = 0.95 WHERE id = ?").run(memoryId);
+    sql.prepare(`UPDATE memory_retrieval_units_v4
+      SET extraction_state = 'ready', degraded_reason = NULL, extractor_version = 'fixture-v4'
+      WHERE memory_id = ?`).run(memoryId);
+    configureHealthyRetrievalProviders(env);
+    const retrieve = () => call(healthPrincipal, "Codex", "orgbrain_memories_retrieve_context", {
+      ...healthQuery, top_k: 1
+    });
+    expect((await retrieve()).meta.retrieval).toMatchObject({
+      degraded: false, extractor_version: "fixture-v4"
+    });
+
+    const refreshed = await call(healthPrincipal, "Codex", "orgbrain_memories_refresh", { memory_id: memoryId });
+    expect(refreshed.version).toBe(2);
+    const context = await retrieve();
+    expect(context.results).toEqual([expect.objectContaining({ id: memoryId, current_version: 2 })]);
+    expect(context.evidence_bundle.evidence).toEqual([expect.objectContaining({
+      memory_id: memoryId, extraction_state: "degraded",
+      text: "Marigold stale reports use the SILVER suffix."
+    })]);
+    const missingProjection = {
+      degraded: true, degraded_reasons: ["v4_projection_missing"],
+      extractor_version: null, projection_lag_ms: null
+    };
+    expect(context.meta.retrieval).toMatchObject(missingProjection);
+    expect(context.evidence_bundle.answer_guidance.response_mode).toBe("answer_with_warning");
+
+    const search = await searchTenantRetrievalUnitsV4(env.OPEN_BRAIN_DB, {
+      tenantId: healthTenant, projectId: healthProject, q: healthQuery.q, principalId: healthPrincipal,
+      semanticHits: [], rerankerScores: new Map()
+    });
+    expect(search.results).toEqual([expect.objectContaining({ id: memoryId, current_version: 2 })]);
+    expect(search.meta.retrieval).toMatchObject(missingProjection);
+  });
+});
