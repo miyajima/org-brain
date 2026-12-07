@@ -27,7 +27,7 @@ import type { Env } from "./types";
 import type { MemoryRecording } from "./memory-recording";
 
 
-import { assertPermission } from "./rbac-service";
+import { assertPermission, authorizePermission } from "./rbac-service";
 import { appendAuditEvent } from "./audit-service";
 
 import { assertRequestRateLimit } from "./rate-limit-service";
@@ -120,6 +120,22 @@ export class OrgBrainMcpTools {
     projectId?: string | null
   ) {
     return requireMcpPermission(this.env, this.props, tenantId, permission, projectId);
+  }
+
+  async isTenantAdmin(tenantId: string): Promise<boolean> {
+    const props = this.props;
+    if (!props?.principal || props.projectId !== undefined) return false;
+    if (props.authSource === "oauth" && !permissionsForScopes(props.scopes ?? []).includes("admin")) {
+      return false;
+    }
+    const decision = await authorizePermission(this.env, {
+      tenantId,
+      projectId: null,
+      principal: props.principal,
+      permission: "admin",
+      fallbackRole: props.defaultRole
+    });
+    return decision.allowed && decision.matched_roles.includes("tenant_admin");
   }
 
   async auditedMutation<T>(
@@ -467,7 +483,8 @@ export async function handleOrgBrainMcpRequest(
         clientPurpose: auth.clientPurpose,
         ownerPrincipal: auth.ownerPrincipal,
         allowedTools: auth.allowedTools,
-        scopes: auth.scopes
+        scopes: auth.scopes,
+        projectId: auth.projectId
       };
       const transportValidationResponse = mcpTransportValidationResponse(request);
       if (transportValidationResponse) return transportValidationResponse;

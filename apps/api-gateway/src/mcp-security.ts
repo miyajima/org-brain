@@ -49,6 +49,7 @@ export type McpAuthResult = {
   runtimeActor: string;
   allowedTools?: string[];
   scopes?: OrgBrainOAuthScope[];
+  projectId?: string;
 };
 
 const recordingClientNames = new Map([

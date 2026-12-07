@@ -158,7 +158,8 @@ export async function createCloudflareMcpOAuthProvider(env: Env, baseFetch: Base
           recordingClient,
           defaultRole: effectiveProps.defaultRole,
           runtimeActor: `principal:${props.principal}`,
-          scopes: effectiveProps.scopes
+          scopes: effectiveProps.scopes,
+          projectId: effectiveProps.projectId
         });
       }
     },

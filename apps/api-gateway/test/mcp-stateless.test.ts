@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { handleOrgBrainMcpRequest, mountMcp } from "../src/mcp";
 import type { McpAuthResult } from "../src/mcp-security";
@@ -116,6 +116,76 @@ async function readToolResult(response: Response) {
   expect(body.result).toBeDefined();
   return body.result!;
 }
+
+describe.each(["refresh", "suppress"] as const)("MCP memory %s authorization", (action) => {
+  const adminAuth: McpAuthResult = {
+    ...oauthAuth,
+    defaultRole: "tenant_admin",
+    scopes: [...oauthAuth.scopes, "orgbrain:admin"]
+  };
+  const legacyTool = `orgbrain_memories_${action}`;
+  const cases = [
+    { name: "admin fallback with admin scope", auth: adminAuth, canManageAll: true },
+    {
+      name: "assigned tenant admin with admin scope",
+      auth: { ...adminAuth, defaultRole: "contributor" },
+      role: "tenant_admin",
+      canManageAll: true
+    },
+    { name: "downscoped admin", auth: { ...adminAuth, scopes: oauthAuth.scopes }, canManageAll: false },
+    { name: "admin fallback overridden by contributor assignment", auth: adminAuth, role: "contributor", canManageAll: false },
+    { name: "project-bound admin", auth: { ...adminAuth, projectId: "fixture" }, canManageAll: false },
+    { name: "contributor", auth: { ...oauthAuth, defaultRole: "contributor" }, canManageAll: false }
+  ] satisfies Array<{ name: string; auth: McpAuthResult & { projectId?: string }; role?: string; canManageAll: boolean }>;
+
+  describe.each([legacyTool, "orgbrain_memories_maintain"])("%s", (tool) => {
+    it.each(cases)("$name", async ({ auth, role, canManageAll }) => {
+      const { env, sql } = memoryD1Fixture();
+      Object.assign(env, testEnv());
+      const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        if (role) {
+          sql.prepare(`INSERT INTO principal_role_assignments(
+            id, tenant_id, principal, role, created_by_principal, created_at, updated_at
+          ) VALUES ('role', 'default', ?, ?, 'user:admin', 1, 1)`).run(auth.principal, role);
+        }
+        const outcomes = [];
+        for (const [memoryId, owner] of [
+          ["own", auth.principal], ["other", "user:other"], ["unowned", null]
+        ] as const) {
+          sql.prepare(`INSERT INTO memories(
+            id, tenant_id, project_id, content, summary, source, created_at, current_version, owner_principal
+          ) VALUES (?, 'default', 'fixture', 'Test memory', 'Test memory', 'test', 1, 1, ?)`).run(memoryId, owner);
+          const payload = {
+            memory_id: memoryId,
+            ...(action === "refresh" ? { confidence_delta: 0.1 } : { reason: "Test suppression" })
+          };
+          const args = tool === legacyTool ? payload : { action, payload };
+          const result = await readToolResult(await callTool(tool, args, env, auth));
+          const allowed = canManageAll || owner === auth.principal;
+          if (allowed) {
+            expect(result.isError, result.content[0].text).not.toBe(true);
+          } else {
+            expect(result.isError).toBe(true);
+            expect(result.content[0].text).toContain("Only the memory owner or a tenant admin can change this memory");
+            expect(logError).toHaveBeenLastCalledWith(expect.stringContaining('"error_code":"memory_owner_required","error_status":403'));
+          }
+          expect(sql.prepare("SELECT current_version, lifecycle_state FROM memories WHERE id = ?").get(memoryId))
+            .toMatchObject({
+              current_version: allowed ? 2 : 1,
+              lifecycle_state: allowed && action === "suppress" ? "suppressed" : "active"
+            });
+          outcomes.push(allowed ? "succeeded" : "failed");
+        }
+        expect(sql.prepare("SELECT outcome FROM audit_events WHERE principal = ? AND action = ? ORDER BY rowid")
+          .all(auth.principal, `mcp.${legacyTool}`)).toEqual(outcomes.map(outcome => ({ outcome })));
+      } finally {
+        logError.mockRestore();
+        sql.close();
+      }
+    });
+  });
+});
 
 describe("interactive MCP catalog", () => {
   it("lists 50 described tools within the Antigravity budget", async () => {

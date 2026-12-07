@@ -18,6 +18,7 @@ export type AgentProps = {
   ownerPrincipal?: string;
   allowedTools?: string[];
   scopes?: OrgBrainOAuthScope[];
+  projectId?: string;
 };
 
 export const sourceRefSchema = z.object({

@@ -562,13 +562,13 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
           tenantId,
           "mcp.orgbrain_memories_refresh",
           "memory",
-          () => refreshMemoryByRequest(tools.env, {
+          async () => refreshMemoryByRequest(tools.env, {
             tenant_id: tenantId,
             memory_id,
             confidence_delta,
             actor_type: "principal",
             actor_id: tools.props?.principal ?? null
-          }, { actorPrincipal: tools.props?.principal })
+          }, { actorPrincipal: tools.props?.principal, canManageAll: await tools.isTenantAdmin(tenantId) })
         );
         return toContent(result);
       }, "write"
@@ -588,13 +588,13 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
           tenantId,
           "mcp.orgbrain_memories_suppress",
           "memory",
-          () => suppressMemoryByRequest(tools.env, {
+          async () => suppressMemoryByRequest(tools.env, {
             tenant_id: tenantId,
             memory_id,
             reason,
             actor_type: "principal",
             actor_id: tools.props?.principal ?? null
-          }, { actorPrincipal: tools.props?.principal })
+          }, { actorPrincipal: tools.props?.principal, canManageAll: await tools.isTenantAdmin(tenantId) })
         );
         return toContent(result);
       }, "write"
