@@ -59,6 +59,8 @@ export function registerOperations(tools: OrgBrainMcpTools) {
     }, async ({ tenant_id, project_id }) => {
       const tenantId = normalizeTenant(tenant_id, tools.props);
       await tools.requirePermission(tenantId, "read", project_id);
+      // Aging depends on tenant retention rules and does not apply memory ACLs.
+      tools.requireTenantWideAccess();
       return toContent(await getMemoryAgingPlan(tools.env, tenantId, project_id));
     }, "read");
 
@@ -335,7 +337,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
         const result = await listAgentMessages(tools.env, {
           tenant_id: tenantId,
           ...payload
-        }, { principal });
+        }, { principal, strictProject: Boolean(tools.props.allowedProjects?.length) });
         return toContent(result);
       }, "read"
     );

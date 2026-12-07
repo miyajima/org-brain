@@ -166,20 +166,25 @@ function resolveTarget(input: { target_type?: AgentMessageTargetType; target_key
   };
 }
 
+function isProjectInbox(projectId: string | null, targetType: AgentMessageTargetType, targetKey: string): boolean {
+  return Boolean(projectId) && targetType === "project" && targetKey === projectId;
+}
+
 async function findExistingByIdempotencyKey(env: Env, tenantId: string, idempotencyKey: string | null) {
   if (!idempotencyKey) return null;
   return env.OPEN_BRAIN_DB.prepare(
-    "SELECT id, thread_id, status, project_id FROM agent_messages WHERE tenant_id = ? AND idempotency_key = ?"
+    `SELECT id, thread_id, status, project_id, target_type, target_key
+     FROM agent_messages WHERE tenant_id = ? AND idempotency_key = ?`
   )
     .bind(tenantId, idempotencyKey)
-    .first<{ id: string; thread_id: string; status: AgentMessageStatus; project_id: string | null }>();
+    .first<Pick<AgentMessageRow, "id" | "thread_id" | "status" | "project_id" | "target_type" | "target_key">>();
 }
 
 async function resolveReplyThreadId(
   env: Env, tenantId: string, messageId: string, explicitThreadId?: string, allowedProjectId?: string | null
 ) {
-  const projectClause = allowedProjectId === undefined ? "" : " AND project_id = ?";
-  const scopeBindings = allowedProjectId === undefined ? [] : [allowedProjectId];
+  const projectClause = allowedProjectId === undefined ? "" : " AND project_id = ? AND target_type = 'project' AND target_key = ?";
+  const scopeBindings = allowedProjectId === undefined ? [] : [allowedProjectId, allowedProjectId];
   const parent = await env.OPEN_BRAIN_DB.prepare(
     `SELECT thread_id FROM agent_messages WHERE tenant_id = ? AND id = ?${projectClause}`
   )
@@ -209,16 +214,17 @@ export async function sendAgentMessage(
   const body = parseWithHttpError(sendAgentMessageSchema, rawBody);
   const tenantId = body.tenant_id ?? "default";
   const projectId = normalizeNullable(body.project_id ?? null);
-  if (options.strictProject && (!projectId || body.target_type !== "project" ||
-      body.target_key !== projectId || (body.thread_id && !body.reply_to_message_id))) {
+  if (options.strictProject && (!isProjectInbox(projectId, body.target_type, body.target_key) ||
+      (body.thread_id && !body.reply_to_message_id))) {
     throw new HttpError(403, "forbidden", "A project-scoped message must target its own project");
   }
   const idempotencyKey = normalizeNullable(body.idempotency_key);
   const existing = await findExistingByIdempotencyKey(env, tenantId, idempotencyKey);
 
   if (existing) {
-    if (options.strictProject && existing.project_id !== projectId) {
-      throw new HttpError(403, "forbidden", "Message idempotency key belongs outside the authorized project");
+    if (options.strictProject && (existing.project_id !== projectId ||
+        !isProjectInbox(projectId, existing.target_type, existing.target_key))) {
+      throw new HttpError(403, "forbidden", "Message idempotency key belongs outside the authorized project inbox");
     }
     return {
       message_id: existing.id,
@@ -271,7 +277,7 @@ export async function sendAgentMessage(
 export async function listAgentMessages(
   env: Env,
   rawQuery: unknown,
-  options: PrincipalOptions & { handoffOnly?: boolean }
+  options: PrincipalOptions & { handoffOnly?: boolean; strictProject?: boolean }
 ): Promise<ListAgentMessagesResult> {
   const input = parseWithHttpError(listAgentMessagesSchema, rawQuery);
   const tenantId = input.tenant_id ?? "default";
@@ -279,6 +285,9 @@ export async function listAgentMessages(
   const limit = input.limit ?? 50;
   const status = input.status ?? "active";
   const projectId = normalizeNullable(input.project_id ?? null);
+  if (options.strictProject && !isProjectInbox(projectId, target.targetType, target.targetKey)) {
+    throw new HttpError(403, "forbidden", "A project-scoped inbox must target its own project");
+  }
   const clauses = ["tenant_id = ?", "target_type = ?", "target_key = ?"];
   const args: unknown[] = [tenantId, target.targetType, target.targetKey];
 

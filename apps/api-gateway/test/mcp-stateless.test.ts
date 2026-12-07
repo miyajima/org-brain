@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
+import { MemoryUseHistory } from "@org-brain/shared";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { assertMcpToolAllowed, handleOrgBrainMcpRequest, mountMcp, OrgBrainMcpTools } from "../src/mcp";
 import type { McpAuthResult } from "../src/mcp-security";
@@ -898,6 +899,70 @@ describe("scoped legacy MCP service tokens", () => {
       expect(sql.prepare("SELECT project_id, current_version FROM memories WHERE external_key = ?").get("key-other-project"))
         .toMatchObject({ project_id: "session-deck", current_version: 1 });
     } finally {
+      sql.close();
+    }
+  });
+
+  it("requires the same project inbox for reads, replies and deduplication", async () => {
+    const { env, sql } = scopedFixture("service_agent");
+    try {
+      const now = Date.now();
+      const insert = sql.prepare(`INSERT INTO agent_messages(
+        id, tenant_id, project_id, thread_id, sender_principal, target_type,
+        target_key, body, status, created_at, idempotency_key
+      ) VALUES (?, 'default', 'directiv', ?, 'user:other', ?, ?, ?, 'unread', ?, ?)`);
+      insert.run("inbox-match", "thread-match", "project", "directiv", "Allowed inbox", now, "key-match");
+      insert.run("inbox-other", "thread-other", "project", "line-works-agents", "Other project inbox", now, "key-other");
+      insert.run("inbox-private", "thread-private", "principal", "user:other", "Private inbox", now, "key-private");
+      const project = { project_id: "directiv", target_type: "project", target_key: "directiv" };
+      const inbox = (selector: object) => call(env, "orgbrain_messages_inbox", { ...project, ...selector });
+      expect(await resultText(await inbox({}))).toContain("Allowed inbox");
+      expect((await inbox({ target_key: "line-works-agents" })).status).toBe(403);
+      expect((await inbox({ target_type: "principal", target_key: "user:other" })).status).toBe(403);
+      expect((await call(env, "orgbrain_messages_inbox", { project_id: "directiv" })).status).toBe(403);
+      const send = (selector: object) => call(env, "orgbrain_messages_send", { ...project, body: "Test reply", ...selector });
+      expect(JSON.parse(await resultText(await send({ reply_to_message_id: "inbox-match" }))))
+        .toMatchObject({ thread_id: "thread-match" });
+      expect(JSON.parse(await resultText(await send({ idempotency_key: "key-match" }))))
+        .toMatchObject({ message_id: "inbox-match", deduped: true });
+      for (const suffix of ["other", "private"]) {
+        expect((await send({ reply_to_message_id: `inbox-${suffix}` })).status).toBe(403);
+        expect((await send({ idempotency_key: `key-${suffix}` })).status).toBe(403);
+      }
+    } finally {
+      sql.close();
+    }
+  });
+
+  it("denies scoped Aging Plan requests before returning memory metadata", async () => {
+    const { env, sql } = scopedFixture();
+    try {
+      expect((await call(env, "orgbrain_memory_aging_plan", { project_id: "directiv" })).status).toBe(403);
+    } finally {
+      sql.close();
+    }
+  });
+
+  it("preserves related-memory use history for unscoped context enrichment", async () => {
+    const { env, sql } = scopedFixture();
+    const searchHistory = vi.spyOn(MemoryUseHistory.prototype, "search");
+    const requestArgs = {
+      project_id: "directiv", task: { title: "scope isolation" }, include_related_memories: true
+    };
+    try {
+      // Context enrichment only falls back to related memories when fewer than
+      // three relevant decisions exist. Exercise that path in both clients.
+      sql.exec("UPDATE decision_memories SET status = 'deprecated' WHERE id LIKE 'decision-%'");
+      Object.assign(env, { ORGBRAIN_USE_CONTEXT: "true", ORGBRAIN_USE_RANKING: "true" });
+      const scoped = JSON.parse(await resultText(await call(env, "orgbrain_context_enrich", requestArgs)));
+      expect(scoped.relatedMemories).toEqual(expect.arrayContaining([expect.objectContaining({ id: "memory-in-project" })]));
+      expect(searchHistory).not.toHaveBeenCalled();
+      const legacy = { ...env, ...tokenEnv({}, slots[0]) };
+      const unscoped = JSON.parse(await resultText(await call(legacy, "orgbrain_context_enrich", requestArgs)));
+      expect(unscoped.relatedMemories).toEqual(expect.arrayContaining([expect.objectContaining({ id: "memory-in-project" })]));
+      expect(searchHistory).toHaveBeenCalledWith(expect.objectContaining({ context_enabled: true, ranking_enabled: true, project_id: "directiv" }));
+    } finally {
+      searchHistory.mockRestore();
       sql.close();
     }
   });

@@ -103,7 +103,7 @@ function parseProfileRequest(raw: unknown): {
 export async function retrieveMemoryContext(
   env: Env,
   rawBody: unknown,
-  options: PrincipalActorOptions & { includeShared?: boolean } = {}
+  options: PrincipalActorOptions & { includeShared?: boolean; strictProject?: boolean } = {}
 ): Promise<RetrieveMemoryContextResponse> {
   if (!rawBody || typeof rawBody !== "object") {
     throw new HttpError(400, "invalid_payload", "request body must be an object");
@@ -186,7 +186,7 @@ export async function retrieveMemoryContext(
     if (values.length >= 3) continue;
     try {
       const snapshot = JSON.parse(version.snapshot_json) as { content?: unknown; project_id?: unknown };
-      if (options.includeShared === false && options.allowedProjectId && snapshot.project_id !== options.allowedProjectId) continue;
+      if (options.strictProject && snapshot.project_id !== options.allowedProjectId) continue;
       if (typeof snapshot.content === "string" && snapshot.content.trim()) {
         values.push(snapshot.content);
         previousValues.set(version.memory_id, values);

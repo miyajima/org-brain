@@ -117,10 +117,12 @@ function handoffWords(text: string): Set<string> {
     .map(({ segment }) => segment));
 }
 
-async function recallHandoffs(env: Env, tenantId: string, projectId: string, taskText: string, principal: string) {
+async function recallHandoffs(
+  env: Env, tenantId: string, projectId: string, taskText: string, principal: string, strictProject?: boolean
+) {
   const { items } = await listAgentMessages(env, {
     tenant_id: tenantId, project_id: projectId, target_type: "project", target_key: projectId, status: "active", limit: 10
-  }, { principal, handoffOnly: true });
+  }, { principal, handoffOnly: true, strictProject });
   const terms = handoffWords(taskText);
   return items
     .filter((item) => item.tenant_id === tenantId && item.project_id === projectId &&
@@ -146,11 +148,13 @@ async function recallHandoffs(env: Env, tenantId: string, projectId: string, tas
     }));
 }
 
-async function recallRelatedMemories(env: Env, tenantId: string, projectId: string, taskText: string, principal: string) {
+async function recallRelatedMemories(
+  env: Env, tenantId: string, projectId: string, taskText: string, principal: string, strictProject?: boolean
+) {
   const { results } = await searchMemories(env, {
     tenant_id: tenantId, project_id: projectId, q: taskText, limit: 3
   }, {
-    actorPrincipal: principal, allowedProjectId: projectId, includeShared: false,
+    actorPrincipal: principal, allowedProjectId: projectId, includeShared: false, strictProject,
     recordUsage: false, recordRetrievalTelemetry: false
   });
   return results.filter((item) => item.kind === "memory" && item.tenant_id === tenantId &&
@@ -394,10 +398,10 @@ async function assembleContext(env: Env, rawBody: unknown, options: ContextAssem
   const projectId = request.projectId;
   const [activeHandoffs, relatedMemories] = await Promise.all([
     projectId && request.includeHandoffs
-      ? recallHandoffs(env, request.tenantId, projectId, request.taskText, principal).catch(() => [])
+      ? recallHandoffs(env, request.tenantId, projectId, request.taskText, principal, options.strictProject).catch(() => [])
       : [],
     projectId && request.includeRelatedMemories && selected.length < 3
-      ? recallRelatedMemories(env, request.tenantId, projectId, request.taskText, principal).catch(() => [])
+      ? recallRelatedMemories(env, request.tenantId, projectId, request.taskText, principal, options.strictProject).catch(() => [])
       : []
   ]);
   const constraints = [...new Set(selected.flatMap((item) => item.memory.constraints))].slice(0, 12);

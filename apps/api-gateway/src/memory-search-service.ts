@@ -410,12 +410,12 @@ async function searchStableRetrievalUnits(
 export async function searchMemories(
   env: Env,
   rawBody: unknown,
-  options: PrincipalActorOptions & { includeShared?: boolean; recordRetrievalTelemetry?: boolean } = {}
+  options: PrincipalActorOptions & { includeShared?: boolean; strictProject?: boolean; recordRetrievalTelemetry?: boolean } = {}
 ): Promise<MemorySearchResponse> {
   const parsedRequest = parseSearchRequest(rawBody);
   const scope = (rawBody as { scope?: string }).scope;
   if (scope !== undefined && scope !== "mine" && scope !== "org") throw new HttpError(400, "invalid_scope", "scope must be mine or org");
-  const strictProject = options.includeShared === false && Boolean(options.allowedProjectId);
+  const strictProject = options.strictProject === true;
   if (options.actorPrincipal) parsedRequest.readAccess = {
     principal: options.actorPrincipal, allowedProjectId: options.allowedProjectId, isAdmin: options.canManageAll,
     scope, excludeKnowledgeDocs: strictProject
@@ -436,7 +436,7 @@ export async function searchMemories(
   );
   const filters = parseSearchFilters(rawBody);
   const hasFilters = Object.values(filters).some(Boolean);
-  const sharedPending = scope === "mine" || options.includeShared === false ? null : startAllTenantSearch<{
+  const sharedPending = strictProject || scope === "mine" || options.includeShared === false ? null : startAllTenantSearch<{
     id: string; created_at: number; summary: string | null; content_preview: string;
     source: string; kind: MemoryKind; current_version: number; source_refs_json: string | null;
   }>(env, { ...parsedRequest, kind: "memory", limit: hasFilters ? Math.min(80, publicLimit * 4) : publicLimit }).then(async (rows) => {

@@ -171,6 +171,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
           actorPrincipal: tools.props?.principal,
           allowedProjectId: allowedProjectId ?? (strict_project ? project_id! : undefined),
           includeShared: allowedProjectId ? false : undefined,
+          strictProject: Boolean(allowedProjectId),
           recordUsage: search_scope !== "both"
         });
         if (search_scope !== "both") return toContent({ ...evidence, ...await shared() });
@@ -269,7 +270,11 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
           top_k,
           token_budget,
           search_mode
-        }, { actorPrincipal: tools.props.principal, allowedProjectId, includeShared: allowedProjectId ? false : undefined }));
+        }, {
+          actorPrincipal: tools.props.principal, allowedProjectId,
+          includeShared: allowedProjectId ? false : undefined,
+          strictProject: Boolean(allowedProjectId)
+        }));
       }, "read"
     );
 
