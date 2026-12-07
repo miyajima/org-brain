@@ -55,15 +55,19 @@ function normalizedQueryHash(value: unknown) {
   return value.trim().toLowerCase();
 }
 
-export async function listMemoryFailurePatterns(env: Env, tenantId: string, projectId?: string | null) {
+export async function listMemoryFailurePatterns(
+  env: Env, tenantId: string, projectId?: string | null, strictProject = false
+) {
+  const projectClause = strictProject ? "project_id = ?" : "(? IS NULL OR project_id = ? OR project_id IS NULL)";
+  const projects = strictProject ? [projectId ?? null] : [projectId ?? null, projectId ?? null];
   return (await env.OPEN_BRAIN_DB.prepare(
     `SELECT id, tenant_id, project_id, business_category_id, work_type,
             pattern_key, label, action_fingerprint, failure_fingerprint,
             is_active, created_at, updated_at
      FROM memory_failure_patterns
-     WHERE tenant_id = ? AND (? IS NULL OR project_id = ? OR project_id IS NULL)
+     WHERE tenant_id = ? AND ${projectClause}
      ORDER BY is_active DESC, updated_at DESC`
-  ).bind(tenantId, projectId ?? null, projectId ?? null).all<Record<string, unknown>>()).results;
+  ).bind(tenantId, ...projects).all<Record<string, unknown>>()).results;
 }
 
 export async function createMemoryFailurePattern(env: Env, tenantId: string, raw: unknown) {
@@ -104,12 +108,16 @@ export async function updateMemoryFailurePattern(
   env: Env,
   tenantId: string,
   patternId: string,
-  raw: unknown
+  raw: unknown,
+  allowedProjectId?: string | null
 ) {
   const body = asObject(raw);
   const current = await firstResult<Record<string, unknown>>(env.OPEN_BRAIN_DB.prepare(
     "SELECT * FROM memory_failure_patterns WHERE tenant_id = ? AND id = ?"
   ).bind(tenantId, patternId));
+  if (allowedProjectId !== undefined && current?.project_id !== allowedProjectId) {
+    throw new HttpError(403, "forbidden", "Failure pattern does not belong to the authorized project");
+  }
   if (!current) throw new HttpError(404, "memory_failure_pattern_not_found", "failure pattern not found");
   const businessCategoryId = body.business_category_id === undefined
     ? current.business_category_id as string | null
@@ -141,17 +149,22 @@ export async function updateMemoryFailurePattern(
     is_active: body.is_active === undefined ? current.is_active : body.is_active ? 1 : 0,
     updated_at: Date.now()
   };
-  await env.OPEN_BRAIN_DB.prepare(
+  const projectCondition = allowedProjectId === undefined ? "" : " AND project_id = ?";
+  const scopeBindings = allowedProjectId === undefined ? [] : [allowedProjectId];
+  const result = await env.OPEN_BRAIN_DB.prepare(
     `UPDATE memory_failure_patterns SET
        project_id = ?, business_category_id = ?, work_type = ?, pattern_key = ?,
        label = ?, action_fingerprint = ?, failure_fingerprint = ?, is_active = ?, updated_at = ?
-     WHERE tenant_id = ? AND id = ?`
+     WHERE tenant_id = ? AND id = ?${projectCondition}`
   ).bind(
     updated.project_id, updated.business_category_id, updated.work_type,
     updated.pattern_key, updated.label, updated.action_fingerprint,
     updated.failure_fingerprint, updated.is_active, updated.updated_at,
-    tenantId, patternId
+    tenantId, patternId, ...scopeBindings
   ).run();
+  if (allowedProjectId !== undefined && !result.meta.changes) {
+    throw new HttpError(403, "forbidden", "Failure pattern no longer belongs to the authorized project");
+  }
   return updated;
 }
 

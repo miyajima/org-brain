@@ -7,6 +7,10 @@
 # MCP_ACCESS_AUD, MCP_HOOK_ACCESS_AUD, MCP_TENANT_POLICY_JSON,
 # MCP_SERVICE_TOKENS_JSON, MCP_SERVICE_TOKENS_ADDITIONAL_JSON,
 # MCP_SERVICE_TOKENS_MACHINE_JSON, and applicable provider, email and ops secrets.
+# MCP_SERVICE_TOKENS_SCOPED_JSON is an optional additional service-token secret.
+# Token entries may set allowed_projects and allowed_tools to non-empty arrays
+# of explicit project IDs and MCP tool names. Omitting a field leaves that
+# dimension unrestricted by the token allowlist. RBAC still applies.
 # Preserve the names and types of existing production secrets.
 
 name = "open-brain-api-gateway"

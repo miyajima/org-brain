@@ -601,9 +601,11 @@ export async function getKnowledgeDoc(env: Env, tenantId: string, rawSlug: strin
   };
 }
 
-export async function searchKnowledgeDocs(env: Env, rawBody: unknown, options: PrincipalOptions = {}) {
+export async function searchKnowledgeDocs(
+  env: Env, rawBody: unknown, options: PrincipalOptions & { strictProject?: boolean } = {}
+) {
   const { tenantId, q, scopes, limit, projectId } = parseSearchKnowledgeDocsRequest(rawBody);
-  const sharedPending = startAllTenantSearch<KnowledgeDocRow>(env, { kind: "doc", q, scopes, limit });
+  const sharedPending = options.strictProject ? Promise.resolve([] as KnowledgeDocRow[]) : startAllTenantSearch<KnowledgeDocRow>(env, { kind: "doc", q, scopes, limit });
   const finish = async (rows: KnowledgeDocRow[]) => {
     const shared = await finishAllTenantSearch(sharedPending);
     return { tenant_id: tenantId, q, shared_search: shared.shared_search,
@@ -611,9 +613,10 @@ export async function searchKnowledgeDocs(env: Env, rawBody: unknown, options: P
   };
   const ftsQuery = buildKnowledgeFtsQuery(q);
   const scopeSql = scopes.length > 0 ? ` AND d.scope IN (${scopes.map(() => "?").join(", ")})` : "";
-  const projectSql = projectId ? `AND (d.scope <> 'project' OR
-    CASE WHEN json_valid(d.frontmatter) THEN json_extract(d.frontmatter, '$.project') = ? ELSE 0 END)` : "";
-  const scopeBindings = projectId ? [...scopes, projectId] : scopes;
+  const projectMatch = "CASE WHEN json_valid(d.frontmatter) THEN json_extract(d.frontmatter, '$.project') = ? ELSE 0 END";
+  const projectSql = options.strictProject ? `AND d.scope = 'project' AND ${projectMatch}` :
+    projectId ? `AND (d.scope <> 'project' OR ${projectMatch})` : "";
+  const scopeBindings = options.strictProject || projectId ? [...scopes, projectId] : scopes;
   const queryLimit = options.principal ? Math.max(limit * 4, limit) : limit;
 
   if (ftsQuery) {

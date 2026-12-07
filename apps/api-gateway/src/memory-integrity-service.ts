@@ -18,8 +18,10 @@ type FeedbackKind = "stale" | "wrong";
 type RelationKind = "contradicts" | "fixes";
 
 export async function annotateMemorySearchIntegrity<T extends { kind: string; id: string; current_version?: number; integrity_warnings?: string[] }>(
-  env: Env, tenantId: string, rows: T[]
+  env: Env, tenantId: string, rows: T[], allowedProjectId?: string
 ): Promise<T[]> {
+  const projectClause = allowedProjectId ? " AND a.project_id = ? AND b.project_id = ?" : "";
+  const projectBindings = allowedProjectId ? [allowedProjectId, allowedProjectId] : [];
   return Promise.all(rows.map(async (row) => {
     if (row.kind !== "memory" || !row.current_version) return row;
     const match = await env.OPEN_BRAIN_DB.prepare(`SELECT 1 AS found FROM memory_integrity_relations r
@@ -27,8 +29,8 @@ export async function annotateMemorySearchIntegrity<T extends { kind: string; id
       JOIN memories b ON b.tenant_id=r.tenant_id AND b.id=r.to_memory_id
       WHERE r.tenant_id=? AND r.status='confirmed' AND r.relation='contradicts'
         AND a.current_version=r.from_version AND b.current_version=r.to_version
-        AND ((r.from_memory_id=? AND r.from_version=?) OR (r.to_memory_id=? AND r.to_version=?)) LIMIT 1`)
-      .bind(tenantId, row.id, row.current_version, row.id, row.current_version).first();
+        AND ((r.from_memory_id=? AND r.from_version=?) OR (r.to_memory_id=? AND r.to_version=?))${projectClause} LIMIT 1`)
+      .bind(tenantId, row.id, row.current_version, row.id, row.current_version, ...projectBindings).first();
     return match ? { ...row, integrity_warnings: ["unresolved_contradiction"] } : row;
   }));
 }

@@ -3,6 +3,7 @@ import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { featureMode } from "../feature-mode";
 import type { Env } from "../types";
+import { HttpError } from "@org-brain/shared";
 import { registerTool, type AgentProps, type ToolHandler } from "./common";
 
 type ConsolidatedTool = {
@@ -176,8 +177,22 @@ export class McpToolCatalog {
     private readonly server: McpServer,
     private readonly env: Env,
     private readonly props: AgentProps,
-    private readonly view: McpCatalogView
+    private readonly view: McpCatalogView,
+    private readonly onForbidden?: (error: HttpError) => void
   ) {}
+
+  private guard<Args, Result>(handler: (args: Args) => Result | Promise<Result>) {
+    const onForbidden = this.onForbidden;
+    if (!onForbidden) return handler;
+    return async (args: Args) => {
+      try {
+        return await handler(args);
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 403) onForbidden(error);
+        throw error;
+      }
+    };
+  }
 
   add<Shape extends z.ZodRawShape>(name: string, shape: Shape, handler: ToolHandler<Shape>, permission: OrgPermission) {
     if (legacyAliases.has(name)) {
@@ -190,14 +205,18 @@ export class McpToolCatalog {
       });
     }
     if (this.view === "installation" && !this.props.allowedTools?.includes(name)) return;
+    if (this.props.authSource === "legacy-service-token" && this.props.allowedTools &&
+        !this.props.allowedTools.includes(name)) return;
     if (this.view !== "interactive" || isVisible(name, this.env, this.props)) {
-      registerTool(this.server, name, shape, handler, permission);
+      registerTool(this.server, name, shape, this.guard(handler), permission);
     }
   }
 
   registerConsolidatedTools() {
     if (this.view === "installation") return;
     for (const [name, group] of Object.entries(consolidatedTools)) {
+      if (this.props.authSource === "legacy-service-token" && this.props.allowedTools &&
+          !this.props.allowedTools.includes(name)) continue;
       if (group.projectScoped && this.env.ORGBRAIN_AMP_ENABLED !== "true") continue;
 
       const actions = new Map(Object.entries(group.actions).map(([action, legacy]) => {
@@ -229,9 +248,9 @@ export class McpToolCatalog {
         return actions.get(action)!.run({ ...args, tenant_id });
       };
       if (group.projectScoped) {
-        registerTool(this.server, name, { ...shape, project_id: z.string().trim().min(1).max(256) }, execute, group.permission);
+        registerTool(this.server, name, { ...shape, project_id: z.string().trim().min(1).max(256) }, this.guard(execute), group.permission);
       } else {
-        registerTool(this.server, name, shape, execute, group.permission);
+        registerTool(this.server, name, shape, this.guard(execute), group.permission);
       }
     }
   }

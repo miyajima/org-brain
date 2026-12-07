@@ -281,13 +281,14 @@ function isHumanConfirmed(value: string | null): boolean {
 
 async function filterReadableResources(env: Env, tenantId: string, rows: ResourceRow[], options: PrincipalOptions): Promise<ResourceRow[]> {
   const requestPrincipal = principal(options);
-  const direct = rows.filter((row) => {
+  const inScope = options.strictProject ? rows.filter(row => row.project_id === options.projectId) : rows;
+  const direct = inScope.filter((row) => {
     if (row.visibility === "tenant") return true;
     if (row.visibility === "project") return Boolean(row.project_id && row.project_id === options.projectId);
     return Boolean(requestPrincipal && parseArray(row.permissions_json).includes(requestPrincipal));
   });
   const directIds = new Set(direct.map((row) => row.id));
-  const restricted = rows.filter((row) => row.visibility === "restricted" && !directIds.has(row.id));
+  const restricted = inScope.filter((row) => row.visibility === "restricted" && !directIds.has(row.id));
   if (!requestPrincipal || restricted.length === 0) return direct;
   const authz = await buildAuthzContext(env, tenantId, requestPrincipal);
   const allowed = await loadReadableResourceIds(env, {
@@ -296,7 +297,7 @@ async function filterReadableResources(env: Env, tenantId: string, rows: Resourc
     resourceIds: restricted.map((row) => row.id),
     authz
   });
-  return rows.filter((row) => directIds.has(row.id) || allowed.has(row.id));
+  return inScope.filter((row) => directIds.has(row.id) || allowed.has(row.id));
 }
 
 async function getResourceRow(env: Env, tenantId: string, resourceId: string): Promise<ResourceRow> {
@@ -674,6 +675,8 @@ export async function searchKnowledgeResources(env: Env, rawBody: unknown, optio
   if (!q) throw new HttpError(400, "invalid_payload", "q is required");
   const limit = parseLimitParam(body.limit, { field: "limit", min: 1, max: 100, fallback: 20 });
   const ftsQuery = buildKnowledgeFtsQuery(q);
+  const projectClause = options.strictProject ? " AND r.project_id = ?" : "";
+  const projectBindings = options.strictProject ? [options.projectId ?? null] : [];
   type ResourceSearchHitRow = ResourceRow & {
     hit_version_id: string;
     source_span_start: number | null;
@@ -691,9 +694,9 @@ export async function searchKnowledgeResources(env: Env, rawBody: unknown, optio
          JOIN knowledge_resources r ON r.tenant_id = v.tenant_id AND r.id = v.resource_id
          WHERE f.tenant_id = ? AND retrieval_units_fts MATCH ?
            AND u.source_type = 'knowledge_resource_version'
-           AND r.lifecycle_state <> 'retired'
+           AND r.lifecycle_state <> 'retired'${projectClause}
          ORDER BY r.updated_at DESC LIMIT ?`
-      ).bind(tenantId, ftsQuery, limit * 6).all<ResourceSearchHitRow>()).results
+      ).bind(tenantId, ftsQuery, ...projectBindings, limit * 6).all<ResourceSearchHitRow>()).results
     : [];
   const metadataRows = (await env.OPEN_BRAIN_DB.prepare(
     `SELECT DISTINCT r.id, r.tenant_id, r.project_id, r.resource_kind, r.canonical_uri,
@@ -702,11 +705,11 @@ export async function searchKnowledgeResources(env: Env, rawBody: unknown, optio
      FROM knowledge_resources r
      LEFT JOIN knowledge_resource_locations l
        ON l.tenant_id = r.tenant_id AND l.resource_id = r.id
-     WHERE r.tenant_id = ? AND r.lifecycle_state <> 'retired'
+     WHERE r.tenant_id = ? AND r.lifecycle_state <> 'retired'${projectClause}
        AND (lower(r.title) LIKE lower(?) OR lower(r.canonical_uri) LIKE lower(?)
             OR lower(COALESCE(l.normalized_uri, '')) LIKE lower(?))
      ORDER BY r.updated_at DESC LIMIT ?`
-  ).bind(tenantId, `%${q}%`, `%${q}%`, `%${q}%`, limit * 3).all<ResourceRow>()).results;
+  ).bind(tenantId, ...projectBindings, `%${q}%`, `%${q}%`, `%${q}%`, limit * 3).all<ResourceRow>()).results;
   const byId = new Map<string, ResourceRow>();
   for (const row of [...ftsRows, ...metadataRows]) if (!byId.has(row.id)) byId.set(row.id, row);
   const readable = await filterReadableResources(env, tenantId, [...byId.values()], options);
@@ -865,7 +868,8 @@ async function readableDecision(
   tenantId: string,
   ref: DecisionRef,
   actorPrincipal: string,
-  projectId: string | null = null
+  projectId: string | null = null,
+  strictProject = false
 ): Promise<{ conclusion: string; reason_summary: string } | null> {
   if (ref.source_type === "decision_memory") {
     const row = await env.OPEN_BRAIN_DB.prepare(
@@ -878,7 +882,7 @@ async function readableDecision(
       visibility: string | null;
       allowed_principals_json: string | null;
     }>();
-    if (!row || (projectId && row.project_id && row.project_id !== projectId)) return null;
+    if (!row || ((strictProject || projectId && row.project_id) && row.project_id !== projectId)) return null;
     const allowed = parseArray(row.allowed_principals_json);
     if (row.visibility === "restricted" || allowed.length > 0) {
       let readable = allowed.includes(actorPrincipal);
@@ -895,12 +899,14 @@ async function readableDecision(
     }
     return { conclusion: row.decision ?? "", reason_summary: row.rationale ?? "" };
   }
+  const projectClause = strictProject ? " AND r.project_id = ? AND m.project_id = ?" : "";
+  const projectBindings = strictProject ? [projectId, projectId] : [];
   const row = await env.OPEN_BRAIN_DB.prepare(
     `SELECT r.conclusion, r.reason_summary, r.project_id, m.permissions_json
      FROM decision_rationales r
      JOIN memories m ON m.tenant_id = r.tenant_id AND m.id = r.memory_id
-     WHERE r.tenant_id = ? AND r.id = ?`
-  ).bind(tenantId, ref.source_id).first<{
+     WHERE r.tenant_id = ? AND r.id = ?${projectClause}`
+  ).bind(tenantId, ref.source_id, ...projectBindings).first<{
     conclusion: string;
     reason_summary: string;
     project_id: string | null;
@@ -928,7 +934,7 @@ export async function getResourceDecisions(env: Env, tenantId: string, resourceI
     if (!["conclusion_source", "rationale_source", "contradiction", "input"].includes(row.role)) continue;
     if (options.resourceVersionId && row.resource_version_id !== options.resourceVersionId) continue;
     const ref = { source_type: row.source_type, source_id: row.source_id } satisfies DecisionRef;
-    const decision = await readableDecision(env, tenantId, ref, actor, options.projectId ?? null);
+    const decision = await readableDecision(env, tenantId, ref, actor, options.projectId ?? null, options.strictProject);
     if (!decision) continue;
     const key = `${ref.source_type}:${ref.source_id}`;
     const item = grouped.get(key) ?? { decision_ref: ref, ...decision, reason_items: [] };
@@ -951,7 +957,7 @@ export async function getDecisionResources(env: Env, tenantId: string, rawRef: u
   const actor = principal(options);
   if (!actor) throw new HttpError(401, "unauthorized", "Principal is required");
   const ref = decisionRefSchema.parse(rawRef);
-  const decision = await readableDecision(env, tenantId, ref, actor, options.projectId ?? null);
+  const decision = await readableDecision(env, tenantId, ref, actor, options.projectId ?? null, options.strictProject);
   if (!decision) throw new HttpError(404, "decision_not_found", "Decision not found");
   const links = await listConfirmedLinks(env, tenantId, "decision", ref.source_id, ref.source_type);
   const artifacts: Array<{
@@ -996,7 +1002,7 @@ export async function getDecisionResources(env: Env, tenantId: string, rawRef: u
       const sharedResource = await getResourceRow(env, tenantId, peer.shared_resource_id);
       if (!(await filterReadableResources(env, tenantId, [sharedResource], options))[0]) continue;
       const peerRef = { source_type: peer.subject_type, source_id: peer.subject_ref } satisfies DecisionRef;
-      if (!await readableDecision(env, tenantId, peerRef, actor, options.projectId ?? null)) continue;
+      if (!await readableDecision(env, tenantId, peerRef, actor, options.projectId ?? null, options.strictProject)) continue;
       const peerLinks = await listConfirmedLinks(env, tenantId, "decision", peer.subject_ref, peer.subject_type);
       for (const row of peerLinks) {
         if (seen.has(row.assertion_id) || !["implementation_artifact", "output_artifact", "verification_artifact"].includes(row.role)) continue;
@@ -1133,7 +1139,7 @@ export async function getDecisionResourceTrace(
       truncated: rows.results.length > MEMORY_MAP_TRACE_RESOURCE_LIMIT * 5
     };
   } else {
-    const decision = await readableDecision(env, tenantId, ref, actor, options.projectId ?? null);
+    const decision = await readableDecision(env, tenantId, ref, actor, options.projectId ?? null, options.strictProject);
     if (!decision) throw new HttpError(404, "decision_not_found", "Decision not found");
   }
 

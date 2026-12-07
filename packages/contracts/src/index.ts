@@ -127,6 +127,7 @@ export type KnowledgeResourcePrincipalOptions = {
   principal?: string | null;
   projectId?: string | null;
   resourceVersionId?: string | null;
+  strictProject?: boolean;
   includeRelated?: boolean;
   accessMode?: "legacy" | "defer";
 };

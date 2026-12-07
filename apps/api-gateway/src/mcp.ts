@@ -4,7 +4,7 @@ import { registerMemoryCapture } from "./mcp/memory-capture";
 import { registerContextUse } from "./mcp/context-use";
 import { registerKnowledge } from "./mcp/knowledge";
 import { registerOperations } from "./mcp/operations";
-import { normalizeTenant, toContent, type AgentProps } from "./mcp/common";
+import { assertAllowedMcpProject, normalizeTenant, toContent, type AgentProps } from "./mcp/common";
 
 import { CloudAmpService, ampSourceInputShape, ampSourceReadInputShape } from "./amp-service";
 import { projectCommonEntries, projectIndexEvidence, publishProjectCommonIndex, readProjectCommonIndex, savePersonalProjectIndex } from "./project-common-index";
@@ -48,6 +48,10 @@ async function requireMcpPermission(
   permission: OrgPermission,
   projectId?: string | null
 ) {
+  assertAllowedMcpProject(props, projectId);
+  if (props.allowedProjects?.length && permission === "admin") {
+    throw new HttpError(403, "forbidden", "A project-scoped MCP token cannot perform tenant administration");
+  }
   const principal = props.principal;
   if (!principal) throw new HttpError(500, "misconfigured", "missing MCP principal");
   if (props.authSource === "oauth" && !permissionsForScopes(props.scopes ?? []).includes(permission)) {
@@ -103,9 +107,10 @@ export class OrgBrainMcpTools {
     readonly env: Env,
     readonly props: AgentProps,
     readonly executionContext?: Pick<ExecutionContext, "waitUntil">,
-    view: McpCatalogView = "full"
+    view: McpCatalogView = "full",
+    onForbidden?: (error: HttpError) => void
   ) {
-    this.catalog = new McpToolCatalog(this.server, env, props, view);
+    this.catalog = new McpToolCatalog(this.server, env, props, view, onForbidden);
   }
 
   get memoryRecording(): MemoryRecording | undefined {
@@ -122,9 +127,15 @@ export class OrgBrainMcpTools {
     return requireMcpPermission(this.env, this.props, tenantId, permission, projectId);
   }
 
+  requireTenantWideAccess(): void {
+    if (this.props.allowedProjects?.length) {
+      throw new HttpError(403, "forbidden", "This MCP operation requires access outside the project boundary");
+    }
+  }
+
   async isTenantAdmin(tenantId: string): Promise<boolean> {
     const props = this.props;
-    if (!props?.principal || props.projectId !== undefined) return false;
+    if (!props?.principal || props.projectId !== undefined || props.allowedProjects?.length) return false;
     if (props.authSource === "oauth" && !permissionsForScopes(props.scopes ?? []).includes("admin")) {
       return false;
     }
@@ -298,9 +309,10 @@ export async function createOrgBrainMcpServer(
   env: Env,
   props: AgentProps,
   executionContext?: Pick<ExecutionContext, "waitUntil">,
-  view: McpCatalogView = "full"
+  view: McpCatalogView = "full",
+  onForbidden?: (error: HttpError) => void
 ) {
-  const tools = new OrgBrainMcpTools(env, props, executionContext, view);
+  const tools = new OrgBrainMcpTools(env, props, executionContext, view, onForbidden);
   await tools.init();
   return tools.server;
 }
@@ -344,6 +356,10 @@ function readMcpRequestBody(request: Request) {
   }>().catch(() => null) : Promise.resolve(null);
 }
 
+const scopedLegacyLifecycleMethods = new Set([
+  "server/discover", "tools/list", "initialize", "notifications/initialized", "ping"
+]);
+
 export async function assertMcpToolAllowed(
   request: Request,
   props: AgentProps,
@@ -355,6 +371,8 @@ export async function assertMcpToolAllowed(
   }
   const body = parsedBody === undefined ? await readMcpRequestBody(request) : parsedBody;
   if (body?.method === "tools/list" && props.authSource === "access-service") return;
+  if (props.authSource === "legacy-service-token" && typeof body?.method === "string" &&
+      scopedLegacyLifecycleMethods.has(body.method)) return;
   if (body?.method !== "tools/call" || typeof body.params?.name !== "string") {
     // The transport rejects initialize with a protocol-version hint for negotiating OAuth clients.
     if (props.authSource === "oauth" &&
@@ -483,6 +501,7 @@ export async function handleOrgBrainMcpRequest(
         clientPurpose: auth.clientPurpose,
         ownerPrincipal: auth.ownerPrincipal,
         allowedTools: auth.allowedTools,
+        allowedProjects: auth.allowedProjects,
         scopes: auth.scopes,
         projectId: auth.projectId
       };
@@ -496,8 +515,10 @@ export async function handleOrgBrainMcpRequest(
         if (props.authSource === "access-service" && props.allowedTools) view = "installation";
         else if (!full) view = "interactive";
       }
+      let forbidden: HttpError | undefined;
+      const onForbidden = props.allowedProjects?.length ? (error: HttpError) => { forbidden = error; } : undefined;
       const handler = createMcpHandler(
-        () => createOrgBrainMcpServer(env, props, ctx, view),
+        () => createOrgBrainMcpServer(env, props, ctx, view, onForbidden),
         {
           // Hono mount strips /mcp for Access requests. The OAuth provider calls
           // this handler directly with the canonical path still present.
@@ -507,7 +528,14 @@ export async function handleOrgBrainMcpRequest(
           authContext: { props }
         }
       );
-      return await handler.fetch(request);
+      const response = await handler.fetch(request);
+      // The stateless SDK serializes tool exceptions as results. Preserve HTTP
+      // authorization status for project-scoped service tokens.
+      if (forbidden) {
+        await response.body?.cancel();
+        throw forbidden;
+      }
+      return response;
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       console.error(JSON.stringify({

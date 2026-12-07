@@ -169,18 +169,26 @@ function resolveTarget(input: { target_type?: AgentMessageTargetType; target_key
 async function findExistingByIdempotencyKey(env: Env, tenantId: string, idempotencyKey: string | null) {
   if (!idempotencyKey) return null;
   return env.OPEN_BRAIN_DB.prepare(
-    "SELECT id, thread_id, status FROM agent_messages WHERE tenant_id = ? AND idempotency_key = ?"
+    "SELECT id, thread_id, status, project_id FROM agent_messages WHERE tenant_id = ? AND idempotency_key = ?"
   )
     .bind(tenantId, idempotencyKey)
-    .first<{ id: string; thread_id: string; status: AgentMessageStatus }>();
+    .first<{ id: string; thread_id: string; status: AgentMessageStatus; project_id: string | null }>();
 }
 
-async function resolveReplyThreadId(env: Env, tenantId: string, messageId: string, explicitThreadId?: string) {
+async function resolveReplyThreadId(
+  env: Env, tenantId: string, messageId: string, explicitThreadId?: string, allowedProjectId?: string | null
+) {
+  const projectClause = allowedProjectId === undefined ? "" : " AND project_id = ?";
+  const scopeBindings = allowedProjectId === undefined ? [] : [allowedProjectId];
   const parent = await env.OPEN_BRAIN_DB.prepare(
-    "SELECT thread_id FROM agent_messages WHERE tenant_id = ? AND id = ?"
+    `SELECT thread_id FROM agent_messages WHERE tenant_id = ? AND id = ?${projectClause}`
   )
-    .bind(tenantId, messageId)
+    .bind(tenantId, messageId, ...scopeBindings)
     .first<{ thread_id: string }>();
+
+  if (allowedProjectId !== undefined && !parent) {
+    throw new HttpError(403, "forbidden", "Reply target does not belong to the authorized project");
+  }
 
   if (!parent) {
     throw new HttpError(404, "message_not_found", "Reply target message not found");
@@ -196,15 +204,22 @@ async function resolveReplyThreadId(env: Env, tenantId: string, messageId: strin
 export async function sendAgentMessage(
   env: Env,
   rawBody: unknown,
-  options: PrincipalOptions
+  options: PrincipalOptions & { strictProject?: boolean }
 ): Promise<SendAgentMessageResult> {
   const body = parseWithHttpError(sendAgentMessageSchema, rawBody);
   const tenantId = body.tenant_id ?? "default";
   const projectId = normalizeNullable(body.project_id ?? null);
+  if (options.strictProject && (!projectId || body.target_type !== "project" ||
+      body.target_key !== projectId || (body.thread_id && !body.reply_to_message_id))) {
+    throw new HttpError(403, "forbidden", "A project-scoped message must target its own project");
+  }
   const idempotencyKey = normalizeNullable(body.idempotency_key);
   const existing = await findExistingByIdempotencyKey(env, tenantId, idempotencyKey);
 
   if (existing) {
+    if (options.strictProject && existing.project_id !== projectId) {
+      throw new HttpError(403, "forbidden", "Message idempotency key belongs outside the authorized project");
+    }
     return {
       message_id: existing.id,
       thread_id: existing.thread_id,
@@ -216,7 +231,8 @@ export async function sendAgentMessage(
   const now = Date.now();
   const messageId = ulid();
   const threadId = body.reply_to_message_id
-    ? await resolveReplyThreadId(env, tenantId, body.reply_to_message_id, body.thread_id)
+    ? await resolveReplyThreadId(env, tenantId, body.reply_to_message_id, body.thread_id,
+        options.strictProject ? projectId : undefined)
     : body.thread_id ?? messageId;
 
   await env.OPEN_BRAIN_DB.prepare(

@@ -93,7 +93,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
         return toContent(await getDecisionReviewQueue(
           tools.env,
           { tenant_id: tenantId, ...payload },
-          { principal: tools.props?.principal ?? "mcp" }
+          { principal: tools.props.principal, strictProject: Boolean(tools.props.allowedProjects?.length) }
         ));
       }, "read"
     );
@@ -130,6 +130,9 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
         const tenantId = normalizeTenant(tenant_id, tools.props);
         await tools.requirePermission(tenantId, "write", payload.project_id);
         const principal = tools.props?.principal ?? "mcp";
+        if (tools.props.allowedProjects?.length && payload.target_tenant_id) {
+          throw new HttpError(403, "forbidden", "A project-scoped token cannot publish cross-tenant records");
+        }
         const request = { tenant_id: tenantId, ...payload };
         const result = await tools.auditedMutation(
           tenantId,
@@ -152,6 +155,9 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
     }, async ({ tenant_id, project_id, kind, id, expected_version }) => {
       const tenantId = normalizeTenant(tenant_id, tools.props);
       await tools.requirePermission(tenantId, "read", project_id);
+      if (tools.props.allowedProjects?.length) {
+        throw new HttpError(403, "forbidden", "A project-scoped token cannot read cross-tenant records");
+      }
       await assertAllTenantReadable(tools.env, kind, id);
       const principal = tools.props.principal;
       if (kind === "doc") return toContent(await getKnowledgeDoc(tools.env, "all", id, { principal }));
@@ -169,7 +175,9 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
     }, async ({ tenant_id, project_id, ...payload }) => {
       const tenantId = normalizeTenant(tenant_id, tools.props);
       await tools.requirePermission(tenantId, "read", project_id);
-      return toContent(await searchKnowledgeDocs(tools.env, { ...payload, tenant_id: tenantId, project_id }, { principal: tools.props.principal }));
+      return toContent(await searchKnowledgeDocs(tools.env, { ...payload, tenant_id: tenantId, project_id }, {
+        principal: tools.props.principal, strictProject: Boolean(tools.props.allowedProjects?.length)
+      }));
     }, "read");
 
   tools.catalog.add("orgbrain_shared_doc_upsert", {
@@ -180,6 +188,9 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
     }, async ({ tenant_id, project_id, ...payload }) => {
       const tenantId = normalizeTenant(tenant_id, tools.props);
       await tools.requirePermission(tenantId, "write", project_id);
+      if (tools.props.allowedProjects?.length) {
+        throw new HttpError(403, "forbidden", "A project-scoped token cannot publish cross-tenant records");
+      }
       return toContent(await tools.auditedMutation(tenantId, "mcp.orgbrain_shared_doc_upsert", "knowledge_doc",
         () => upsertKnowledgeDoc(tools.env, allTenantPayload("doc", payload), { principal: tools.props.principal })));
     }, "write");
@@ -211,7 +222,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
           user_id: user_id ?? principal,
           agent_id: agent_id ?? principal,
           ...payload
-        }, { principal });
+        }, { principal, strictProject: Boolean(tools.props.allowedProjects?.length) });
         return toContent(result);
       }, "read"
     );
@@ -232,7 +243,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
         return toContent(await searchKnowledgeResources(tools.env, {
           tenant_id: tenantId,
           ...payload
-        }, { principal, projectId: payload.project_id ?? null }));
+        }, { principal, projectId: payload.project_id ?? null, strictProject: Boolean(tools.props.allowedProjects?.length) }));
       }, "read"
     );
 
@@ -250,7 +261,8 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
         const principal = tools.props?.principal ?? "mcp";
         return toContent(await getResourceDecisions(tools.env, tenantId, resource_id, {
           principal,
-          projectId: project_id ?? null
+          projectId: project_id ?? null,
+          strictProject: Boolean(tools.props.allowedProjects?.length)
         }));
       }, "read"
     );
@@ -271,7 +283,7 @@ export function registerKnowledge(tools: OrgBrainMcpTools) {
         return toContent(await getDecisionResources(tools.env, tenantId, {
           source_type,
           source_id
-        }, { principal, projectId: project_id ?? null }));
+        }, { principal, projectId: project_id ?? null, strictProject: Boolean(tools.props.allowedProjects?.length) }));
       }, "read"
     );
 

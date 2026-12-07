@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
-import { handleOrgBrainMcpRequest, mountMcp } from "../src/mcp";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { assertMcpToolAllowed, handleOrgBrainMcpRequest, mountMcp, OrgBrainMcpTools } from "../src/mcp";
 import type { McpAuthResult } from "../src/mcp-security";
 import type { Env } from "../src/types";
 import { memoryD1Fixture } from "./fixtures/memory-d1";
@@ -643,5 +644,271 @@ describe("MCP 2026-07-28 stateless transport", () => {
     const discovery = await handleOrgBrainMcpRequest(modernRequest("server/discover", 5), env, ctx, auth);
     expect(discovery.status).toBe(200);
     expect(await discovery.json()).toMatchObject({ result: { supportedVersions: ["2026-07-28"] } });
+  });
+});
+
+describe("scoped legacy MCP service tokens", () => {
+  const app = new Hono<{ Bindings: Env }>();
+  mountMcp(app);
+  const slots = [
+    "MCP_SERVICE_TOKENS_JSON",
+    "MCP_SERVICE_TOKENS_ADDITIONAL_JSON",
+    "MCP_SERVICE_TOKENS_MACHINE_JSON",
+    "MCP_SERVICE_TOKENS_SCOPED_JSON"
+  ];
+  const config = (overrides: object) => JSON.stringify({ tokens: [{
+    client_id: "token-1", client_secret: "secret-1", principal: "service:test",
+    tenants: ["default"], role: "reader", ...overrides
+  }] });
+  const tokenEnv = (overrides: object, slot = slots[3]): Env => ({
+    ...testEnv(), MCP_SERVICE_TOKENS_JSON: undefined, [slot]: config(overrides)
+  });
+  const request = (method: string, env: Env, options?: Parameters<typeof modernRequest>[2]) =>
+    app.fetch(modernRequest(method, 1, options), env, context);
+  const call = (env: Env, name: string, args: object) => request("tools/call", env, { name, args });
+  const resultText = async (response: Response) => {
+    const result = await readToolResult(response);
+    expect(result.isError, result.content[0].text).not.toBe(true);
+    return result.content[0].text;
+  };
+  const projects = [" directiv ", "directiv", "direct-assign", "line-works-agents"];
+
+  it.each(slots)("authenticates credentials from %s", async slot => {
+    const env = tokenEnv({}, slot);
+    expect((await request("server/discover", env)).status).toBe(200);
+    const response = await request("tools/list", env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "orgbrain_context_enrich" })]) }
+    });
+  });
+
+  it("keeps existing slots usable if the dedicated slot has malformed JSON", async () => {
+    const env = { ...testEnv(), MCP_SERVICE_TOKENS_SCOPED_JSON: "{" };
+    expect((await request("server/discover", env)).status).toBe(200);
+  });
+
+  describe.each(["allowed_projects", "allowed_tools"])("%s configuration", field => {
+    it.each([[], null, ["*"], [" all "], [""], ["  "], ["directiv", 5], "directiv", {}, false].map(value => ({ value })))(
+      "rejects $value at auth", async ({ value }) => {
+        const env = tokenEnv({ [field]: value });
+        const response = await request("server/discover", env);
+        expect(response.status).toBe(500);
+        await expect(response.text()).resolves.toContain(field);
+      }
+    );
+  });
+
+  it.each(["reader", "service_agent"])("filters discovery and calls for a scoped %s", async role => {
+    const fixture = memoryD1Fixture();
+    try {
+      const allowed = ["orgbrain_memories_search", "orgbrain_attempts_read"];
+      const env = { ...fixture.env, ...tokenEnv({ role, allowed_tools: [...allowed, " orgbrain_attempts_read "] }) };
+      const discovery = await request("server/discover", env);
+      expect(discovery.status).toBe(200);
+      expect(await discovery.json()).toMatchObject({ result: { supportedVersions: ["2026-07-28"] } });
+      // The protocol implementation decides whether each lifecycle method is
+      // valid for the negotiated revision. The token gate permits all of them.
+      const props = { ...oauthAuth, authSource: "legacy-service-token" as const, allowedTools: allowed };
+      for (const method of ["initialize", "notifications/initialized", "ping"]) {
+        await expect(assertMcpToolAllowed(modernRequest(method, 1), props)).resolves.toBeUndefined();
+      }
+      for (const full of [false, true]) {
+        const response = await request("tools/list", env, { full });
+        expect(response.status).toBe(200);
+        const { result } = await response.json() as { result: { tools: ListedTool[] } };
+        expect(result.tools.map(tool => tool.name).sort()).toEqual([...allowed].sort());
+      }
+      await resultText(await call(env, "orgbrain_memories_search", { q: "scope" }));
+      await resultText(await call(env, "orgbrain_attempts_read", { action: "search", payload: { project_id: "directiv" } }));
+      const denied = role === "reader" ? "orgbrain_memories_propose" : "orgbrain_attempts_search";
+      expect((await call(env, denied, {})).status).toBe(403);
+      const headers = modernRequest("tools/list", 1).headers;
+      expect((await app.fetch(new Request("https://example.com/mcp", { headers }), env, context)).status).toBe(403);
+    } finally {
+      fixture.sql.close();
+    }
+  });
+
+  it("connects and calls through the stateless MCP SDK", async () => {
+    const { env, sql } = scopedFixture();
+    const allowedTools = ["orgbrain_memories_search"];
+    const sdkEnv = { ...env, ...tokenEnv({ allowed_projects: projects, allowed_tools: allowedTools }) };
+    const transport = new StreamableHTTPClientTransport(new URL("https://example.com/mcp"), {
+      requestInit: { headers: { "cf-access-client-id": "token-1", "cf-access-client-secret": "secret-1" } },
+      fetch: async (url, options) => app.fetch(new Request(url, options), sdkEnv, context)
+    });
+    const client = new Client({ name: "scoped-token-test", version: "1.0.0" }, {
+      versionNegotiation: { mode: { pin: "2026-07-28" } }
+    });
+    try {
+      await client.connect(transport);
+      expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(allowedTools);
+      expect(await client.callTool({
+        name: allowedTools[0], arguments: { project_id: "directiv", q: "scope isolation" }
+      })).toMatchObject({ content: [expect.objectContaining({ text: expect.stringContaining("memory-in-project") })] });
+    } finally {
+      await client.close();
+      sql.close();
+    }
+  });
+
+  function scopedFixture(role = "reader") {
+    const { env, sql } = memoryD1Fixture();
+    const identities = [
+      ["in-project", "default", "directiv"],
+      ["other-allowed-project", "default", "line-works-agents"],
+      ["other-project", "default", "session-deck"],
+      ["org-project", "default", "org-brain"],
+      ["no-project", "default", null],
+      ["shared-tenant", "all", null],
+      ["other-tenant", "outside", "directiv"]
+    ] as const;
+    const now = Date.now();
+    for (const [id, tenant, project] of identities) {
+      sql.prepare(`INSERT INTO memories(
+        id, tenant_id, project_id, content, summary, source, created_at, current_version, owner_principal, scope_type,
+        tags_json, external_key
+      ) VALUES (?, ?, ?, ?, ?, 'test', ?, 1, 'user:other', 'tenant', '["curated-memory"]', ?)`)
+        .run(`memory-${id}`, tenant, project, `marker scope isolation ${id}`, `marker scope isolation ${id}`, now, `key-${id}`);
+      const marker = `marker scope isolation ${id}`;
+      sql.prepare("INSERT INTO memories_fts(memory_id, tenant_id, content) VALUES (?, ?, ?)")
+        .run(`memory-${id}`, tenant, marker);
+      sql.prepare(`INSERT INTO memory_retrieval_units_v4(
+        id, memory_id, tenant_id, project_id, unit_type, text, content_hash, extractor,
+        extractor_version, extraction_state, metadata_json, created_at
+      ) VALUES (?, ?, ?, ?, 'atomic', ?, 'hash', 'test', '1', 'ready', '{"source_version":1}', ?)`)
+        .run(`unit-${id}`, `memory-${id}`, tenant, project, marker, now);
+      sql.prepare("INSERT INTO memory_retrieval_units_v4_fts(unit_id, memory_id, tenant_id, text) VALUES (?, ?, ?, ?)")
+        .run(`unit-${id}`, `memory-${id}`, tenant, marker);
+      sql.prepare(`INSERT INTO decision_memories(
+        id, tenant_id, project_id, domain, title, decision, rationale, status, visibility, confirmation_state,
+        created_at, updated_at, confirmed_at, source_refs_json
+      ) VALUES (?, ?, ?, 'engineering', ?, ?, ?, 'active', 'tenant', 'user_confirmed', ?, ?, ?, ?)`)
+        .run(`decision-${id}`, tenant, project, `marker scope isolation ${id}`, "Isolate project", "scope isolation",
+          now, now, now, JSON.stringify([{ type: "test", id: `source-${id}` }]));
+      const scope = project ? "project" : "org";
+      const frontmatter = JSON.stringify({
+        id: `doc-${id}`, title: marker, project, scope, kind: "doc", stability: "stable",
+        updated_at: new Date(now).toISOString(), tags: [], related: []
+      });
+      sql.prepare(`INSERT INTO knowledge_docs(
+        id, tenant_id, scope, kind, title, slug, summary, frontmatter, body_text, created_at, updated_at
+      ) VALUES (?, ?, ?, 'doc', ?, ?, ?, ?, ?, ?, ?)`)
+        .run(`doc-${id}`, tenant, scope, marker, id, marker, frontmatter, marker, now, now);
+      sql.prepare("INSERT INTO knowledge_docs_fts(doc_id, tenant_id, title, body_text) VALUES (?, ?, ?, ?)")
+        .run(`doc-${id}`, tenant, marker, marker);
+    }
+    return { env: { ...env, ...tokenEnv({ role, allowed_projects: projects }) }, sql, identities };
+  }
+
+  it("isolates memory, governance and assembled context across project and tenant rows", async () => {
+    const { env, sql, identities } = scopedFixture();
+    try {
+      const q = "scope isolation";
+      const task = { title: q };
+      const calls = [
+        ["orgbrain_memories_search", { q }, ["memory-in-project"]],
+        ["orgbrain_memories_search", { q, search_mode: "hybrid" }, ["memory-in-project"]],
+        ["orgbrain_knowledge_docs_search", { q }, ["doc-in-project"]],
+        ["orgbrain_memories_search", { q, search_scope: "governance" }, ["decision-in-project"]],
+        ["orgbrain_memories_search", { q, search_scope: "both" }, ["memory-in-project", "decision-in-project"]],
+        ["orgbrain_memories_retrieve_context", { q }, ["memory-in-project"]],
+        ["orgbrain_memories_profile", { q }, ["memory-in-project"]],
+        ["orgbrain_decision_memories_search", { q }, ["decision-in-project"]],
+        ["orgbrain_context_enrich", { task, include_related_memories: true }, ["decision-in-project"]],
+        ["orgbrain_context_pre_action_gate", { task }, ["decision-in-project"]]
+      ] as const;
+      for (const [name, args, allowedIds] of calls) {
+        const body = await resultText(await call(env, name, { ...args, project_id: "directiv" }));
+        for (const id of allowedIds) expect(body, name).toContain(id);
+        for (const [id] of identities.slice(1)) {
+          expect(body, name).not.toContain(`memory-${id}`);
+          expect(body, name).not.toContain(`decision-${id}`);
+          expect(body, name).not.toContain(`doc-${id}`);
+          expect(body, name).not.toContain(`marker scope isolation ${id}`);
+        }
+      }
+    } finally {
+      sql.close();
+    }
+  });
+
+  it("rejects missing, mismatched and cross-boundary selectors", async () => {
+    const { env, sql } = scopedFixture();
+    try {
+      const q = "scope isolation";
+      const task = { title: q };
+      for (const project_id of [undefined, null, "", "  ", "session-deck", "org-brain"]) {
+        expect((await call(env, "orgbrain_memory_quality_audit", { scope: "project", project_id })).status).toBe(403);
+        expect((await call(env, "orgbrain_memories_search", { q, project_id })).status).toBe(403);
+        expect((await call(env, "orgbrain_context_enrich", { task, project_id })).status).toBe(403);
+      }
+      expect((await call(env, "orgbrain_memories_list", {})).status).toBe(403);
+      expect((await call(env, "orgbrain_memory_quality_audit", { scope: "tenant", project_id: "directiv" })).status).toBe(403);
+      for (const name of ["orgbrain_memories_search", "orgbrain_memories_retrieve_context"]) {
+        for (const project_id of ["line-works-agents", "session-deck", "", null]) {
+          expect((await call(env, name, {
+            project_id: "directiv", q, task_context: { project_id, task_key: "test", subject_query: q }
+          })).status).toBe(403);
+        }
+      }
+      expect((await call(env, "orgbrain_context_enrich", { project_id: "directiv", task, include_domain_recall: true })).status).toBe(403);
+      expect((await call(env, "orgbrain_shared_record_get", {
+        project_id: "directiv", target_tenant_id: "all", kind: "memory", id: "memory-shared-tenant"
+      })).status).toBe(403);
+    } finally {
+      sql.close();
+    }
+  });
+
+  it("denies maintenance of another owner's memory with a scoped tenant_admin role", async () => {
+    const { env, sql } = scopedFixture("tenant_admin");
+    try {
+      const tools = new OrgBrainMcpTools(env, {
+        tenantId: "default", principal: "service:test", allowedTenants: ["default"],
+        defaultRole: "tenant_admin", authSource: "legacy-service-token", allowedProjects: projects
+      });
+      expect(await tools.isTenantAdmin("default")).toBe(false);
+      expect((await call(env, "orgbrain_memories_maintain", {
+        action: "suppress", payload: { memory_id: "memory-in-project", reason: "Test suppression" }
+      })).status).toBe(403);
+      expect(sql.prepare("SELECT lifecycle_state FROM memories WHERE id = ?").get("memory-in-project"))
+        .toMatchObject({ lifecycle_state: "active" });
+    } finally {
+      sql.close();
+    }
+  });
+
+  it("confirms an allowed proposal without rewriting a different project's memory", async () => {
+    const { env, sql } = scopedFixture("service_agent");
+    try {
+      const propose = async (external_key: string) => JSON.parse(await resultText(await call(env, "orgbrain_memories_propose", {
+        item: { project_id: "directiv", content: "Scope isolation applies to the rollout.", external_key }
+      }))).confirmation_token as string;
+      const confirm = (confirmation_token: string) =>
+        call(env, "orgbrain_memories_confirm", { confirmation_token, approved: true });
+      const allowed = await propose("new-project-key");
+      expect(JSON.parse(await resultText(await confirm(allowed)))).toMatchObject({ saved: true });
+      expect(sql.prepare("SELECT project_id FROM memories WHERE external_key = ?").get("new-project-key"))
+        .toMatchObject({ project_id: "directiv" });
+
+      expect((await confirm(await propose("key-other-project"))).status).toBe(403);
+      expect((await confirm(await propose("key-in-project"))).status).toBe(403);
+      expect(sql.prepare("SELECT project_id, current_version FROM memories WHERE external_key = ?").get("key-other-project"))
+        .toMatchObject({ project_id: "session-deck", current_version: 1 });
+    } finally {
+      sql.close();
+    }
+  });
+
+  it("keeps OAuth and Access installation catalog behavior", async () => {
+    expect((await listCatalog()).map(tool => tool.name)).toContain("orgbrain_context_enrich");
+    const service: McpAuthResult = {
+      ...oauthAuth, source: "access-service", allowedTools: ["orgbrain_memories_search"]
+    };
+    for (const full of [false, true]) {
+      expect((await listCatalog(catalogEnv, service, full)).map(tool => tool.name)).toEqual(service.allowedTools);
+    }
   });
 });

@@ -22,6 +22,8 @@ type ServiceTokenConfig = {
     principal?: string;
     tenants?: string[];
     role?: OrgRole;
+    allowed_projects?: string[];
+    allowed_tools?: string[];
   }>;
 };
 
@@ -29,6 +31,8 @@ type LegacyPrincipalResolution = {
   principal: string;
   source: "legacy-service-token";
   inlineAllowedTenants?: string[];
+  allowedProjects?: string[];
+  allowedTools?: string[];
   role?: OrgRole;
 };
 
@@ -48,6 +52,7 @@ export type McpAuthResult = {
   ownerPrincipal?: string;
   runtimeActor: string;
   allowedTools?: string[];
+  allowedProjects?: string[];
   scopes?: OrgBrainOAuthScope[];
   projectId?: string;
 };
@@ -116,6 +121,16 @@ function legacyAuthMode(env: Partial<Env>): "legacy" | "dual" | "access" | "oaut
   return mode;
 }
 
+function parseServiceTokenAllowlist(value: unknown, field: "allowed_projects" | "allowed_tools"): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.some(entry =>
+    typeof entry !== "string" || !entry.trim() || entry.trim() === "*" || entry.trim().toLowerCase() === "all"
+  )) {
+    throw new HttpError(500, "misconfigured", `${field} must be a non-empty array of explicit names`);
+  }
+  return [...new Set(value.map((entry: string) => entry.trim()))];
+}
+
 function resolveLegacyServiceToken(headers: Headers, env: Partial<Env>): LegacyPrincipalResolution | null {
   const clientId = headers.get("cf-access-client-id")?.trim();
   const clientSecret = headers.get("cf-access-client-secret")?.trim();
@@ -126,7 +141,19 @@ function resolveLegacyServiceToken(headers: Headers, env: Partial<Env>): LegacyP
     env.MCP_SERVICE_TOKENS_ADDITIONAL_JSON,
     env.MCP_SERVICE_TOKENS_MACHINE_JSON
   ].flatMap((raw) => parseServiceTokenConfig(raw).tokens ?? []);
-  for (const token of configured) {
+  // Keep the existing slot precedence independent of the new slot.
+  const matched = findLegacyServiceToken(configured, clientId, clientSecret) ??
+    findLegacyServiceToken(parseServiceTokenConfig(env.MCP_SERVICE_TOKENS_SCOPED_JSON).tokens ?? [], clientId, clientSecret);
+  if (matched) return matched;
+  throw new HttpError(403, "forbidden", "Invalid legacy service token");
+}
+
+function findLegacyServiceToken(
+  tokens: NonNullable<ServiceTokenConfig["tokens"]>,
+  clientId: string,
+  clientSecret: string
+): LegacyPrincipalResolution | null {
+  for (const token of tokens) {
     const expectedId = token.client_id?.trim();
     const expectedSecret = token.client_secret?.trim();
     if (!expectedId || !expectedSecret) continue;
@@ -135,10 +162,12 @@ function resolveLegacyServiceToken(headers: Headers, env: Partial<Env>): LegacyP
       principal: token.principal?.trim() || `service:${expectedId}`,
       source: "legacy-service-token",
       inlineAllowedTenants: normalizeTenantList(token.tenants),
+      allowedProjects: parseServiceTokenAllowlist(token.allowed_projects, "allowed_projects"),
+      allowedTools: parseServiceTokenAllowlist(token.allowed_tools, "allowed_tools"),
       role: isOrgRole(token.role) ? token.role : undefined
     };
   }
-  throw new HttpError(403, "forbidden", "Invalid legacy service token");
+  return null;
 }
 
 function resolveAllowedTenants(
@@ -275,7 +304,9 @@ export async function authorizeMcpRequest(request: Request, env: Partial<Env>): 
         allowedTenants,
         source: legacy.source,
         defaultRole: legacy.role ?? (isOrgRole(policy?.default_role) ? policy.default_role : "service_agent"),
-        runtimeActor: legacy.principal
+        runtimeActor: legacy.principal,
+        ...(legacy.allowedProjects && { allowedProjects: legacy.allowedProjects }),
+        ...(legacy.allowedTools && { allowedTools: legacy.allowedTools })
       };
     }
   }

@@ -103,7 +103,7 @@ function parseProfileRequest(raw: unknown): {
 export async function retrieveMemoryContext(
   env: Env,
   rawBody: unknown,
-  options: PrincipalActorOptions = {}
+  options: PrincipalActorOptions & { includeShared?: boolean } = {}
 ): Promise<RetrieveMemoryContextResponse> {
   if (!rawBody || typeof rawBody !== "object") {
     throw new HttpError(400, "invalid_payload", "request body must be an object");
@@ -185,7 +185,8 @@ export async function retrieveMemoryContext(
     const values = previousValues.get(version.memory_id) ?? [];
     if (values.length >= 3) continue;
     try {
-      const snapshot = JSON.parse(version.snapshot_json) as { content?: unknown };
+      const snapshot = JSON.parse(version.snapshot_json) as { content?: unknown; project_id?: unknown };
+      if (options.includeShared === false && options.allowedProjectId && snapshot.project_id !== options.allowedProjectId) continue;
       if (typeof snapshot.content === "string" && snapshot.content.trim()) {
         values.push(snapshot.content);
         previousValues.set(version.memory_id, values);
@@ -561,13 +562,19 @@ export async function retrieveMemoryContext(
 export async function getMemoryProfile(
   env: Env,
   rawBody: unknown,
-  options: PrincipalActorOptions = {}
+  options: PrincipalActorOptions & { strictProject?: boolean } = {}
 ): Promise<MemoryProfileResponse> {
   const request = parseProfileRequest(rawBody);
   await validateBusinessClassification(env, request.tenantId, request.businessCategoryId, request.workType, { required: false });
   const scope = (rawBody as { scope?: "mine" | "org" }).scope;
   if (scope !== undefined && scope !== "mine" && scope !== "org") throw new HttpError(400, "invalid_scope", "scope must be mine or org");
-  let profile = await buildTenantMemoryProfile(env.OPEN_BRAIN_DB, { ...request, readAccess: options.actorPrincipal ? { principal: options.actorPrincipal, allowedProjectId: options.allowedProjectId, isAdmin: options.canManageAll, scope } : undefined });
+  let profile = await buildTenantMemoryProfile(env.OPEN_BRAIN_DB, {
+    ...request,
+    readAccess: options.actorPrincipal ? {
+      principal: options.actorPrincipal, allowedProjectId: options.allowedProjectId, isAdmin: options.canManageAll,
+      scope, excludeKnowledgeDocs: options.strictProject
+    } : undefined
+  });
   if (request.businessCategoryId || request.workType) {
     const ids = [...new Set([
       ...profile.durable.map((item) => item.id),

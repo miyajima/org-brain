@@ -129,6 +129,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       "orgbrain_memory_observe",
       learningEventShape,
       async (event) => {
+        tools.requireTenantWideAccess();
         if (event.use_observation) return toContent(await receiveCloudUseObservation(tools.env, tools.props.tenantId,
           tools.props.principal, event.use_observation, tools.props.defaultRole));
         if (event.schema_version === 2 && !validateMemoryContractV2Event(event)) {
@@ -207,6 +208,8 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       async ({ tenant_id, commitments, verified_items, deterministically_verified_items, review_candidates, quarantine_candidates, semantic_aliases, ...payload }) => {
         const tenantId = normalizeTenant(tenant_id, tools.props);
         await tools.requirePermission(tenantId, "write", payload.project_id);
+        // Candidate keys and nested capture items are resolved at tenant scope.
+        tools.requireTenantWideAccess();
         if ((verified_items ?? []).length > 0) await tools.requirePermission(tenantId, "memory:attest", payload.project_id);
         return toContent(await tools.auditedMutation(
           tenantId,
@@ -274,6 +277,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
         const projectId = typeof bundle.project_id === "string" ? bundle.project_id : null;
         await tools.requirePermission(tenantId, "write", projectId);
         await tools.requirePermission(tenantId, "memory:attest", projectId);
+        tools.requireTenantWideAccess();
         return toContent(await tools.auditedMutation(
           tenantId,
           "mcp.orgbrain_memory_commit_verified",
@@ -305,6 +309,8 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       async ({ tenant_id, ...event }) => {
         const tenantId = normalizeTenant(tenant_id, tools.props);
         await tools.requirePermission(tenantId, "write", event.project_id);
+        // Extraction returns tenant-wide expiry and deduplication candidates.
+        tools.requireTenantWideAccess();
         return toContent(await extractMemoryCandidates(tools.env, {
           ...event,
           tenant_id: tenantId,
@@ -343,6 +349,9 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
       const tenantId = normalizeTenant(tenant_id, tools.props);
       const projectId = await getMemoryConfirmationProject(tools.env,tenantId,confirmation_token,tools.props.principal);
       await tools.requirePermission(tenantId,"write",projectId);
+      if (tools.props.allowedProjects?.length && conversation.project_id !== projectId) {
+        throw new HttpError(403, "forbidden", "A revision must stay in the confirmation's project");
+      }
       return toContent(await tools.auditedMutation(tenantId,"mcp.orgbrain_conversation_memories_revise","memory_confirmation", () =>
         stageConversationMemories(tools.env,tenantId,conversation,{ principal: tools.props.principal, fallbackRole: tools.props.defaultRole,
           execute, expectedPlanHash: expected_plan_hash, revisionOf: { confirmationToken: confirmation_token, expectedCandidateHash: expected_candidate_hash, expectedRevision: expected_revision } })));
@@ -433,6 +442,7 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
             await tools.requirePermission(tenantId, "memory:attest", projectId);
           }
         }
+        tools.requireTenantWideAccess();
         const result = await tools.auditedMutation(
           tenantId,
           "mcp.orgbrain_memories_capture_rationale",
@@ -491,7 +501,8 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
           tenantId,
           "mcp.orgbrain_memories_confirm",
           "memory",
-          () => confirmProposedMemory(tools.env, { tenant_id: tenantId, ...payload }, tools.props.principal)
+          () => confirmProposedMemory(tools.env, { tenant_id: tenantId, ...payload }, tools.props.principal,
+            tools.props.allowedProjects?.length ? projectId : undefined)
         );
         return toContent(result);
       }, "write"
@@ -535,6 +546,8 @@ export function registerMemoryCapture(tools: OrgBrainMcpTools) {
         for (const projectId of new Set(items.map((item) => item.project_id ?? null))) {
           await tools.requirePermission(tenantId, "write", projectId);
         }
+        // Tenant-wide external keys and all-tenant writes can cross project boundaries.
+        tools.requireTenantWideAccess();
         const payload = { tenant_id: tenantId, source: source?.trim() || "openclaw", items };
         const result = await tools.auditedMutation(
           tenantId,

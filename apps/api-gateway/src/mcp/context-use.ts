@@ -17,6 +17,10 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
       async ({ tenant_id, user_id, agent_id, ...payload }) => {
         const tenantId = normalizeTenant(tenant_id, tools.props);
         await tools.requirePermission(tenantId, "read", payload.project_id);
+        const strictProject = Boolean(tools.props.allowedProjects?.length);
+        // Domain recall admits NULL-project units, and agent loadouts can
+        // assemble resources outside the selected project.
+        if (payload.include_domain_recall || payload.agent_key) tools.requireTenantWideAccess();
         const principal = tools.props?.principal ?? "mcp";
         let projectIndex;
         if (payload.project_id && tools.env.ORGBRAIN_AMP_ENABLED === "true") {
@@ -29,7 +33,7 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
           user_id: user_id ?? principal,
           agent_id: agent_id ?? principal,
           ...payload
-        }, { principal, projectIndex, forConversation: true });
+        }, { principal, projectIndex, forConversation: true, strictProject });
         const priorAttempts = payload.project_id
           ? await searchActionAttempts(tools.env, tenantId, {
               project_id: payload.project_id,
@@ -81,13 +85,15 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
         return toContent(await preActionDecisionGate(
           tools.env,
           { tenant_id: tenantId, ...payload },
-          { principal: tools.props?.principal ?? "mcp" }
+          { principal: tools.props.principal, strictProject: Boolean(tools.props.allowedProjects?.length) }
         ));
       }, "read"
     );
 
   for (const [name,operation] of Object.entries({orgbrain_memory_use_context_record:"record",orgbrain_memory_use_history:"history",orgbrain_memory_use_evaluate:"evaluate",orgbrain_memory_use_revoke:"revoke"})) {
       tools.catalog.add(name,{tenant_id:z.string().optional(),payload:z.record(z.string(),z.unknown())},async({tenant_id,payload})=>{
+        // Stored usage and evidence may reference a source in a different project.
+        tools.requireTenantWideAccess();
         const tenant=normalizeTenant(tenant_id,tools.props);
         let projectId=typeof payload.project_id==='string'?payload.project_id:undefined;
         if(operation==='evaluate'||operation==='revoke') {
@@ -193,6 +199,7 @@ export function registerContextUse(tools: OrgBrainMcpTools) {
       async ({ tenant_id, ...payload }) => {
         const tenantId = normalizeTenant(tenant_id, tools.props);
         await tools.requirePermission(tenantId, "read", payload.project_id);
+        tools.requireTenantWideAccess();
         if (tools.props.clientPurpose === "recall" && featureMode(tools.env.DOMAIN_RECALL_HOOK_MODE) === "off") {
           throw new HttpError(404, "domain_recall_hook_disabled", "Domain Recall hook access is disabled");
         }

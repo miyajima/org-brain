@@ -2,6 +2,7 @@ export type MemoryReadAccess = {
   principal: string;
   isAdmin?: boolean;
   allowedProjectId?: string | null;
+  excludeKnowledgeDocs?: boolean;
   scope?: "mine" | "org";
 };
 

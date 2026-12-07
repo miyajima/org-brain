@@ -1479,7 +1479,7 @@ export async function searchTenantMemories(
       });
   }
 
-  const shouldSearchDocs = options.readAccess?.scope !== "mine" && searchMode === "hybrid" && q.length > 0 && lexicalResultCount < 3;
+  const shouldSearchDocs = !options.readAccess?.excludeKnowledgeDocs && options.readAccess?.scope !== "mine" && searchMode === "hybrid" && q.length > 0 && lexicalResultCount < 3;
   const docCandidates: SearchCandidate[] = [];
   if (shouldSearchDocs) {
     const docById = new Map<string, KnowledgeDocCandidateRow>();

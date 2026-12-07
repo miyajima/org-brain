@@ -63,6 +63,7 @@ type ContextEnrichRequest = {
 };
 
 type ContextAssemblyOptions = PrincipalIdentityOptions & {
+  strictProject?: boolean;
   projectIndex?: Record<string, unknown>;
   forConversation?: boolean;
 };
@@ -334,7 +335,7 @@ async function assembleContext(env: Env, rawBody: unknown, options: ContextAssem
   const taskTerms = taskPlan?.groups.map(([term]) => term)
     .filter(term => term.length >= 2 && JAPANESE_SCRIPT.test(term));
   const taskText = taskTerms?.length ? [request.taskText, ...taskTerms].join(" ") : request.taskText;
-  const sharedPending = startAllTenantSearch<DecisionMemoryRow>(env, {
+  const sharedPending = options.strictProject ? Promise.resolve([] as DecisionMemoryRow[]) : startAllTenantSearch<DecisionMemoryRow>(env, {
     ...request, kind: "decision_memory", q: request.taskText, limit: 8
   });
   await validateBusinessClassification(
@@ -347,6 +348,7 @@ async function assembleContext(env: Env, rawBody: unknown, options: ContextAssem
   const memories = await loadDecisionMemories(env, {
     tenantId: request.tenantId,
     projectId: request.projectId,
+    strictProject: options.strictProject,
     q: taskText,
     limit: 24,
     businessCategoryId: request.businessCategoryId,
@@ -574,7 +576,7 @@ export async function enrichContext(env: Env, rawBody: unknown, options: Context
 export async function preActionDecisionGate(
   env: Env,
   rawBody: unknown,
-  options: PrincipalIdentityOptions = {}
+  options: ContextAssemblyOptions = {}
 ) {
   if (!rawBody || typeof rawBody !== "object") {
     throw new HttpError(400, "invalid_payload", "request body must be an object");

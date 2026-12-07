@@ -17,6 +17,7 @@ export type AgentProps = {
   clientPurpose?: string;
   ownerPrincipal?: string;
   allowedTools?: string[];
+  allowedProjects?: string[];
   scopes?: OrgBrainOAuthScope[];
   projectId?: string;
 };
@@ -226,6 +227,12 @@ export function normalizeTenant(tenantInput: string | undefined, props: AgentPro
     throw new HttpError(403, "forbidden", `tenant not allowed: ${requested}`);
   }
   return requested;
+}
+
+export function assertAllowedMcpProject(props: AgentProps, projectId?: string | null): void {
+  if (props.allowedProjects?.length && (!projectId?.trim() || projectId.length > 128 || !props.allowedProjects.includes(projectId))) {
+    throw new HttpError(403, "forbidden", "This MCP service token requires an allowed project");
+  }
 }
 
 export const workTypeSchema = z.enum([

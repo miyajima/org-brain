@@ -73,6 +73,7 @@ type StoredMemoryRow = {
   tags_json: string | null;
   source: string;
   external_key: string | null;
+  owner_principal?: string | null;
   created_at: number;
   kind?: string | null;
   lifecycle_state?: string | null;
@@ -362,7 +363,7 @@ async function ensureMemoryAccessPolicy(
 
 async function loadMemoryById(env: Env, tenantId: string, memoryId: string): Promise<StoredMemoryRow> {
   const row = await env.OPEN_BRAIN_DB.prepare(
-    `SELECT id, tenant_id, project_id, content, summary, tags_json, source, external_key, created_at,
+    `SELECT id, tenant_id, project_id, content, summary, tags_json, source, external_key, created_at, owner_principal,
             kind, lifecycle_state, scope_type, scope_key, actor_type, actor_id, confidence_score,
             utility_score, canonical_key, root_memory_id, current_version, last_accessed_at,
             suppressed_at, consolidated_at, promoted_at, expires_at, revised_at,
@@ -1043,6 +1044,7 @@ export async function captureMemoryItems(
     items: LifecycleWriteItem[];
     operation?: MemoryOperation;
     preserveConfirmedSummary?: boolean;
+    strictProject?: boolean;
     recording?: MemoryRecording;
     privateAtCreation?: boolean;
   }
@@ -1094,6 +1096,10 @@ export async function captureMemoryItems(
       continue;
     }
     const existing = existingId ? await loadMemoryById(env, args.tenantId, existingId) : null;
+    if (args.strictProject && existing &&
+        (existing.project_id !== item.project_id || (existing.owner_principal ?? existing.actor_id) !== item.actor_id)) {
+      throw new HttpError(403, "forbidden", "Memory external key belongs outside the authorized project or owner");
+    }
     const memoryId = existing?.id ?? ulid();
     const version = (existing?.current_version ?? 0) + 1;
     try {

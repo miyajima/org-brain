@@ -1254,7 +1254,9 @@ export async function captureMemoryWithInferredRationale(
   };
 }
 
-async function persistConfirmedMemory(env: Env, request: ReturnType<typeof parseConfirmRequest>, payload: ConfirmationPayload) {
+async function persistConfirmedMemory(
+  env: Env, request: ReturnType<typeof parseConfirmRequest>, payload: ConfirmationPayload, strictProject?: boolean
+) {
   if (!request.approved) {
     await consumeConfirmation(env, request.tenantId, request.confirmationToken);
     return {
@@ -1322,7 +1324,8 @@ async function persistConfirmedMemory(env: Env, request: ReturnType<typeof parse
     privateAtCreation: payload.private_at_creation,
     items: [memoryWrite],
     preserveConfirmedSummary: true,
-    operation: "capture"
+    operation: "capture",
+    strictProject
   });
   const memoryId = capture.items[0]?.memory_id;
   if (!memoryId) throw new HttpError(500, "memory_capture_failed", "Failed to persist memory");
@@ -1415,10 +1418,15 @@ async function recoverConsumedConfirmation(env: Env, request: ReturnType<typeof 
   throw new HttpError(409,'confirmation_recovery_incomplete','Consumed confirmation has no complete persistence evidence; inspect its status');
 }
 
-export async function confirmProposedMemory(env: Env, rawBody: unknown, principal?: string) {
+export async function confirmProposedMemory(
+  env: Env, rawBody: unknown, principal?: string, allowedProjectId?: string | null
+) {
   const request = parseConfirmRequest(rawBody);
   const { row: confirmation, payload } = await loadConfirmation(env, request.tenantId, request.confirmationToken, true);
   if (principal && payload.actor_id && payload.actor_id !== principal) throw new HttpError(403, "confirmation_owner_mismatch", "Confirmation belongs to another principal");
+  if (allowedProjectId !== undefined && payload.proposed_memory.project_id !== allowedProjectId) {
+    throw new HttpError(403, "forbidden", "Confirmation does not belong to the authorized project");
+  }
   await checkRevision(confirmation, payload, request, confirmation.managed_review === 1);
   if (['superseded','cancelled'].includes(confirmation.lifecycle_state)) throw new HttpError(409, 'confirmation_terminal', 'Proposal is superseded or cancelled; show the current revision');
   if (payload.review_context) {
@@ -1482,7 +1490,7 @@ export async function confirmProposedMemory(env: Env, rawBody: unknown, principa
   const claim = claims[0];
   if (claim.meta.changes !== 1 || claims[1].meta.changes !== 1) throw new HttpError(409, "confirmation_in_progress", "Read confirmation status before resuming");
   try {
-    const saved = confirmation.consumed_at ? await recoverConsumedConfirmation(env,request,payload) : await persistConfirmedMemory(env, request, payload);
+    const saved = confirmation.consumed_at ? await recoverConsumedConfirmation(env,request,payload) : await persistConfirmedMemory(env, request, payload, allowedProjectId !== undefined);
     const result = { ...saved, candidate_id: payload.review_context?.candidate_id ?? null,
       review_id: request.confirmationToken, review_label: label, review_answer: answer ?? "",
       memory_category: selectedCategory, usefulness: assessment, candidate_hash: await candidateHash(confirmation,payload), revision: confirmation.revision, lifecycle_state: saved.saved ? "saved" : "declined" };

@@ -752,15 +752,17 @@ async function stableDecisionCandidateIds(
   env: Env,
   request: ReturnType<typeof parseSearchDecisionRequest>,
   generationId: string,
-  query: string
+  query: string,
+  strictProject?: boolean
 ) {
   const tokens = [...new Set(tokenize(query))].slice(0, 16);
   const bindings: unknown[] = [generationId, request.tenantId];
-  const projectSql = request.projectId ? " AND (u.project_id = ? OR u.project_id IS NULL)" : "";
+  const projectSql = strictProject ? " AND u.project_id = ?" :
+    request.projectId ? " AND (u.project_id = ? OR u.project_id IS NULL)" : "";
   const categorySql = request.businessCategoryId ? " AND u.business_category_id = ?" : "";
   const workSql = request.workType ? " AND u.work_type = ?" : "";
   if (tokens.length) bindings.push(tokens.map((token) => `"${token.replaceAll('"', '')}"*`).join(" AND "));
-  if (request.projectId) bindings.push(request.projectId);
+  if (strictProject || request.projectId) bindings.push(request.projectId);
   if (request.businessCategoryId) bindings.push(request.businessCategoryId);
   if (request.workType) bindings.push(request.workType);
   const result = tokens.length
@@ -877,6 +879,7 @@ export async function loadDecisionMemories(env: Env, args: {
   businessCategoryId?: string | null;
   workType?: MemoryWorkType | null;
   includeReviewCandidates?: boolean;
+  strictProject?: boolean;
 }): Promise<DecisionMemory[]> {
   const eligibility = args.includeReviewCandidates
     ? ""
@@ -886,6 +889,8 @@ export async function loadDecisionMemories(env: Env, args: {
        AND TRIM(rationale) <> ''
        AND source_refs_json IS NOT NULL AND source_refs_json <> '[]'
        AND (valid_until IS NULL OR valid_until > CAST(strftime('%s','now') AS INTEGER) * 1000)`;
+  const projectClause = args.strictProject ? "project_id = ?" : "(? IS NULL OR project_id = ? OR project_id IS NULL)";
+  const projectBindings = args.strictProject ? [args.projectId] : [args.projectId, args.projectId];
   const result = await env.OPEN_BRAIN_DB.prepare(
     `SELECT id, tenant_id, project_id, domain, title, decision, rationale,
             rejected_alternatives_json, constraints_json, known_pitfalls_json, source_refs_json, owner_refs_json, reviewer_refs_json,
@@ -895,14 +900,14 @@ export async function loadDecisionMemories(env: Env, args: {
      FROM decision_memories
      WHERE tenant_id = ?
        ${eligibility}
-       AND (? IS NULL OR project_id = ? OR project_id IS NULL)
+       AND ${projectClause}
        AND (? IS NULL OR business_category_id = ?)
        AND (? IS NULL OR work_type = ?)
      ORDER BY updated_at DESC
      LIMIT ?`
   )
     .bind(
-      args.tenantId, args.projectId, args.projectId,
+      args.tenantId, ...projectBindings,
       args.businessCategoryId ?? null, args.businessCategoryId ?? null,
       args.workType ?? null, args.workType ?? null,
       Math.max(args.limit, 64)
@@ -1610,7 +1615,11 @@ export async function readDecisionMemoryForUse(env:Env,tenantId:string,id:string
   return {id,kind:'decision_memory',memory_kind:'decision',current_version:version?.n||null,project_id:memory.projectId,summary:memory.title,content_preview:memory.decision.slice(0,600),created_at:memory.createdAt};
 }
 
-export async function searchDecisionMemories(env: Env, rawBody: unknown, options: PrincipalIdentityOptions = {}) {
+export async function searchDecisionMemories(
+  env: Env,
+  rawBody: unknown,
+  options: PrincipalIdentityOptions & { strictProject?: boolean } = {}
+) {
   const request = parseSearchDecisionRequest(rawBody, options.principal);
   await validateBusinessClassification(
     env,
@@ -1620,20 +1629,22 @@ export async function searchDecisionMemories(env: Env, rawBody: unknown, options
     { required: false }
   );
   const q = request.q || request.taskContext;
-  const sharedPending = options.shadowSearch ? Promise.resolve([] as DecisionMemoryRow[])
+  const sharedPending = options.strictProject || options.shadowSearch ? Promise.resolve([] as DecisionMemoryRow[])
     : startAllTenantSearch<DecisionMemoryRow>(env, { ...request, kind: "decision_memory", q, at: request.validAt ?? undefined });
   const primaryStartedAt = performance.now();
   const generation = await resolveDecisionRetrievalGeneration(env, request);
   const candidateIds = generation
-    ? await stableDecisionCandidateIds(env, request, generation.id, q)
+    ? await stableDecisionCandidateIds(env, request, generation.id, q, options.strictProject)
     : null;
   const loaded = await loadDecisionMemories(env, {
     ...request,
     q: candidateIds ? "" : q,
     limit: candidateIds ? Math.max(candidateIds.length, request.limit) : request.limit,
-    includeReviewCandidates: Boolean(request.confirmationState)
+    includeReviewCandidates: Boolean(request.confirmationState),
+    strictProject: options.strictProject
   });
-  const useCandidates = memoryUseFlags(env as unknown as Record<string,unknown>).context && options.principal
+  // The usage-backed decision loader does not enforce exact project equality.
+  const useCandidates = !options.strictProject && memoryUseFlags(env as unknown as Record<string,unknown>).context && options.principal
     ? await memoryUseService(env,request.tenantId,options.principal).search({query:q,project_id:request.projectId,work_type:request.workType,task_id:request.taskId,
       context:(rawBody as {use_context?:Record<string,string>}).use_context,source_types:['decision_memory'],context_enabled:true,limit:20}) : null;
   for(const candidate of useCandidates?.results??[]) {
@@ -1706,7 +1717,12 @@ export async function searchDecisionMemories(env: Env, rawBody: unknown, options
       projectId: null, userId: request.userId, agentId: request.agentId
     }) }));
   const selected = mergeTenantRanks(filtered, global, request.limit);
-  const versionRows=selected.length ? (await env.OPEN_BRAIN_DB.prepare(`SELECT decision_memory_id,count(*) AS n FROM decision_memory_versions WHERE tenant_id IN (?, ?) AND decision_memory_id IN (${selected.map(()=>'?').join(',')}) GROUP BY decision_memory_id`).bind(request.tenantId,ALL_TENANT,...selected.map(x=>x.memory.id)).all<{decision_memory_id:string;n:number}>()).results : [];
+  const versionTenants = options.strictProject ? [request.tenantId] : [request.tenantId, ALL_TENANT];
+  const versionRows = selected.length ? (await env.OPEN_BRAIN_DB.prepare(
+    `SELECT decision_memory_id, count(*) AS n FROM decision_memory_versions
+     WHERE tenant_id IN (${versionTenants.map(() => "?").join(",")})
+       AND decision_memory_id IN (${selected.map(() => "?").join(",")}) GROUP BY decision_memory_id`
+  ).bind(...versionTenants, ...selected.map(item => item.memory.id)).all<{ decision_memory_id: string; n: number }>()).results : [];
   const versions=new Map(versionRows.map(row=>[row.decision_memory_id,row.n]));
   const usage = options.recordUsage === false ? null : await recordMemoryUsage(env, {
     tenant_id: request.tenantId,
@@ -2095,7 +2111,7 @@ export async function confirmDecisionMemory(
 export async function getDecisionReviewQueue(
   env: Env,
   rawBody: unknown,
-  options: PrincipalIdentityOptions = {}
+  options: PrincipalIdentityOptions & { strictProject?: boolean } = {}
 ) {
   if (!rawBody || typeof rawBody !== "object") {
     throw new HttpError(400, "invalid_payload", "request body must be an object");
@@ -2113,7 +2129,9 @@ export async function getDecisionReviewQueue(
   const withinDays = parseOptionalInteger(body.within_days, "within_days", 30, 1, 365);
   const limit = parseLimitParam(body.limit, { field: "limit", min: 1, max: 100, fallback: 50 });
   const principal = normalizePrincipal(options.principal);
-  const memories = await loadDecisionMemories(env, { tenantId, projectId, q: "", limit: 100, includeReviewCandidates: true });
+  const memories = await loadDecisionMemories(env, {
+    tenantId, projectId, q: "", limit: 100, includeReviewCandidates: true, strictProject: options.strictProject
+  });
   const visible = await filterReadableDecisionMemories(
     env,
     tenantId,

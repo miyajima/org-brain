@@ -415,9 +415,16 @@ export async function searchMemories(
   const parsedRequest = parseSearchRequest(rawBody);
   const scope = (rawBody as { scope?: string }).scope;
   if (scope !== undefined && scope !== "mine" && scope !== "org") throw new HttpError(400, "invalid_scope", "scope must be mine or org");
-  if (options.actorPrincipal) parsedRequest.readAccess = { principal: options.actorPrincipal, allowedProjectId: options.allowedProjectId, isAdmin: options.canManageAll, scope };
+  const strictProject = options.includeShared === false && Boolean(options.allowedProjectId);
+  if (options.actorPrincipal) parsedRequest.readAccess = {
+    principal: options.actorPrincipal, allowedProjectId: options.allowedProjectId, isAdmin: options.canManageAll,
+    scope, excludeKnowledgeDocs: strictProject
+  };
   const useFlags = memoryUseFlags(env as unknown as Record<string, unknown>);
-  if(parsedRequest.includeHistory || parsedRequest.includeSuppressed) {useFlags.context=false;useFlags.ranking=false;}
+  if (strictProject || parsedRequest.includeHistory || parsedRequest.includeSuppressed) {
+    useFlags.context = false;
+    useFlags.ranking = false;
+  }
   const publicLimit = parsedRequest.limit;
   if (useFlags.context || useFlags.ranking) parsedRequest.limit = 50;
   await validateBusinessClassification(
@@ -544,7 +551,8 @@ export async function searchMemories(
         limit: publicLimit, at: request.at, readAccess: request.readAccess, workType: request.workType,
         businessCategoryId: request.businessCategoryId, includeSuppressed: request.includeSuppressed });
     }
-    const ordinary = (await annotateMemorySearchIntegrity(env, request.tenantId, response.results))
+    const ordinary = (await annotateMemorySearchIntegrity(env, request.tenantId, response.results,
+      strictProject ? options.allowedProjectId ?? undefined : undefined))
       .map((item) => ({ ...item, tenant_id: request.tenantId }));
     const shared = sharedPending ? await finishAllTenantSearch(sharedPending) : null;
     const results = (shared?.rows ?? []).map((row, index) => ({

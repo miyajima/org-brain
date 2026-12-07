@@ -163,7 +163,8 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       async ({ tenant_id, project_id }) => {
         const tenantId = normalizeTenant(tenant_id, tools.props);
         await tools.requirePermission(tenantId, "read", project_id);
-        return toContent(await listMemoryFailurePatterns(tools.env, tenantId, project_id));
+        return toContent(await listMemoryFailurePatterns(tools.env, tenantId, project_id,
+          Boolean(tools.props.allowedProjects?.length)));
       }, "read"
     );
 
@@ -204,7 +205,8 @@ export function registerOperations(tools: OrgBrainMcpTools) {
           tenantId,
           "mcp.orgbrain_memory_failure_pattern_update",
           "memory_failure_pattern",
-          () => updateMemoryFailurePattern(tools.env, tenantId, pattern_id, payload)
+          () => updateMemoryFailurePattern(tools.env, tenantId, pattern_id, payload,
+            tools.props.allowedProjects?.length ? payload.project_id : undefined)
         ));
       }, "write"
     );
@@ -247,7 +249,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
           () => sendAgentMessage(tools.env, {
             tenant_id: tenantId,
             ...payload
-          }, { principal })
+          }, { principal, strictProject: Boolean(tools.props.allowedProjects?.length) })
         );
         return toContent(result);
       }, "write"
@@ -309,7 +311,7 @@ export function registerOperations(tools: OrgBrainMcpTools) {
               next_actions
             },
             idempotency_key
-          }, { principal })
+          }, { principal, strictProject: Boolean(tools.props.allowedProjects?.length) })
         );
         return toContent(result);
       }, "write"
@@ -424,6 +426,8 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       async (payload) => {
         const tenantId = normalizeTenant(payload.tenant_id, tools.props);
         await tools.requirePermission(tenantId, "write", payload.project_id);
+        // Task and execution identifiers are currently resolved tenant-wide.
+        tools.requireTenantWideAccess();
         const principal = tools.props?.principal ?? "mcp";
         const result = await tools.auditedMutation(
           tenantId,
@@ -478,6 +482,8 @@ export function registerOperations(tools: OrgBrainMcpTools) {
       async (payload) => {
         const tenantId = normalizeTenant(payload.tenant_id, tools.props);
         await tools.requirePermission(tenantId, "write", payload.project_id);
+        // Task deduplication is tenant-wide.
+        tools.requireTenantWideAccess();
         const result = await tools.auditedMutation(
           tenantId,
           "mcp.orgbrain_task_create",

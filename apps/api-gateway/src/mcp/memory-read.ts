@@ -9,7 +9,28 @@ import { isResumeInstruction } from "../natural-task-search-service";
 import type { OrgBrainMcpTools } from "../mcp";
 import { toContent, normalizeTenant, workTypeSchema } from "./common";
 
+function scopedMemoryProject(
+  tools: OrgBrainMcpTools,
+  projectId?: string | null,
+  taskProjectId?: string | null
+): string | undefined {
+  if (!tools.props.allowedProjects?.length) return undefined;
+  if (taskProjectId !== undefined && taskProjectId !== projectId) {
+    throw new HttpError(403, "forbidden", "task_context.project_id must match the requested project");
+  }
+  return projectId?.trim();
+}
+
 export function registerMemoryRead(tools: OrgBrainMcpTools) {
+  const taskContextProject = tools.props.allowedProjects?.length
+    ? z.string().max(128).nullable()
+    : z.string().min(1).max(128);
+  const taskContext = z.object({
+    project_id: taskContextProject,
+    task_key: z.string().min(1).max(128),
+    subject_query: z.string().min(1).max(500)
+  }).strict().optional();
+
   tools.catalog.add(
       "orgbrain_memories_list",
       {
@@ -39,12 +60,12 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
       {
         tenant_id: z.string().optional(),
         scope: z.enum(["project", "tenant"]),
-        project_id: z.string().min(1).max(128).nullable().optional()
+        project_id: z.string().min(tools.props.allowedProjects?.length ? 0 : 1).max(128).nullable().optional()
       },
       async ({ tenant_id, scope, project_id }) => {
         const tenantId = normalizeTenant(tenant_id, tools.props);
         const projectId = project_id?.trim() || null;
-        if (scope === "project" && !projectId) {
+        if (!tools.props.allowedProjects?.length && scope === "project" && !projectId) {
           throw new HttpError(400, "project_id_required", "project_id is required for project audit");
         }
         await tools.requirePermission(
@@ -85,7 +106,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
         generation_id: z.string().max(128).nullable().optional(),
         ranking_profile_id: z.string().max(128).nullable().optional(),
         task_id: z.string().max(128).nullable().optional(),
-        task_context: z.object({project_id:z.string().min(1).max(128),task_key:z.string().min(1).max(128),subject_query:z.string().min(1).max(500)}).strict().optional(),
+        task_context: taskContext,
         use_snapshot_id: z.string().max(128).optional(),
         // Keep the public tool definition compact while retaining validation for each field.
         use_context: z.record(z.string(), z.unknown()).pipe(z.object({
@@ -105,10 +126,12 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
       },
       async ({ scope, tenant_id, project_id, strict_project, q, limit, rewrite_query, search_mode, retrieval_profile, search_scope, business_category_id, work_type, include_history, entity_id, entity_role, decision_type, decision_status, confirmation_state, reason_text, generation_id, ranking_profile_id, task_id, task_context, use_context, use_snapshot_id, trace_id, external_run_id, token_budget }) => {
         const tenantId = normalizeTenant(tenant_id, tools.props);
-        if (strict_project && (!project_id?.trim() || search_scope && search_scope !== 'evidence')) {
-          throw new HttpError(400, 'explicit_evidence_project_required', 'Strict project search requires an explicit evidence project');
+        if (strict_project && !tools.props.allowedProjects?.length &&
+            (!project_id?.trim() || search_scope && search_scope !== "evidence")) {
+          throw new HttpError(400, "explicit_evidence_project_required", "Strict project search requires an explicit evidence project");
         }
         await tools.requirePermission(tenantId, generation_id || ranking_profile_id ? "admin" : "read", project_id);
+        const allowedProjectId = scopedMemoryProject(tools, project_id, task_context?.project_id);
         const request = {
           tenant_id: tenantId,
           scope,
@@ -136,21 +159,23 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
           external_run_id
         };
         if (isResumeInstruction(q) && search_scope && search_scope !== "evidence") throw new HttpError(400,"resume_evidence_scope_required","Resume context currently supports evidence memory only");
-        const shared = () => strict_project || isResumeInstruction(q)
+        const shared = () => allowedProjectId || strict_project || isResumeInstruction(q)
           ? {}
           : sharedKnowledgeForSearch(tools.env, { tenantId, principal: tools.props.principal }, { ...request, token_budget },
             { accessPath: "memory_search_mcp", waitUntil: tools.executionContext && (promise => tools.executionContext!.waitUntil(promise)) });
+        const decisionOptions = { principal: tools.props.principal, strictProject: Boolean(allowedProjectId) };
         if (search_scope === "governance") {
-          return toContent({ ...await searchDecisionMemories(tools.env, request, { principal: tools.props?.principal }), ...await shared() });
+          return toContent({ ...await searchDecisionMemories(tools.env, request, decisionOptions), ...await shared() });
         }
         const evidence = await searchMemories(tools.env, request, {
           actorPrincipal: tools.props?.principal,
-          allowedProjectId: strict_project ? project_id! : undefined,
+          allowedProjectId: allowedProjectId ?? (strict_project ? project_id! : undefined),
+          includeShared: allowedProjectId ? false : undefined,
           recordUsage: search_scope !== "both"
         });
         if (search_scope !== "both") return toContent({ ...evidence, ...await shared() });
         const governance = await searchDecisionMemories(tools.env, request, {
-          principal: tools.props?.principal,
+          ...decisionOptions,
           recordUsage: false
         });
         const queryHash = await sha256(q);
@@ -223,7 +248,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
         business_category_id: z.string().max(128).nullable().optional(),
         work_type: workTypeSchema.nullable().optional(),
         task_id:z.string().max(128).optional(),
-        task_context: z.object({project_id:z.string().min(1).max(128),task_key:z.string().min(1).max(128),subject_query:z.string().min(1).max(500)}).strict().optional(),
+        task_context: taskContext,
         use_snapshot_id:z.string().max(128).optional(),
         use_context:z.object({task:z.string().max(600).optional(),target:z.string().max(600).optional(),constraints:z.string().max(600).optional(),conditions:z.string().max(600).optional()}).optional(),
         q: z.string().min(1).max(500),
@@ -234,6 +259,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
       async ({ tenant_id, project_id, business_category_id, work_type, task_id, task_context, use_context, use_snapshot_id, q, top_k, token_budget, search_mode }) => {
         const tenantId = normalizeTenant(tenant_id, tools.props);
         await tools.requirePermission(tenantId, "read", project_id);
+        const allowedProjectId = scopedMemoryProject(tools, project_id, task_context?.project_id);
         return toContent(await retrieveMemoryContext(tools.env, {
           tenant_id: tenantId,
           project_id,
@@ -243,7 +269,7 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
           top_k,
           token_budget,
           search_mode
-        }, { actorPrincipal: tools.props?.principal }));
+        }, { actorPrincipal: tools.props.principal, allowedProjectId, includeShared: allowedProjectId ? false : undefined }));
       }, "read"
     );
 
@@ -275,7 +301,11 @@ export function registerMemoryRead(tools: OrgBrainMcpTools) {
           limit_recent,
           rewrite_query,
           search_mode
-        }, { actorPrincipal: tools.props?.principal });
+        }, {
+          actorPrincipal: tools.props.principal,
+          allowedProjectId: scopedMemoryProject(tools, project_id),
+          strictProject: Boolean(tools.props.allowedProjects?.length)
+        });
         return toContent(result);
       }, "read"
     );
