@@ -13,10 +13,12 @@ import {
   matchesLocalTaskQuery,
   requiresMultipleEvidenceSources,
   retrievalSearchableFilterSql,
+  summarizeV4ProjectionHealth,
   type MemoryEvidenceBundle,
   type MemoryProfileResponse,
   type MemorySearchMode,
-  type MemoryWorkType
+  type MemoryWorkType,
+  type V4ProjectionHealthRow
 } from "@org-brain/shared";
 import type { Env } from "./types";
 import { validateBusinessClassification } from "./business-category-service";
@@ -27,6 +29,17 @@ import type { MemoryProfileRequest, PrincipalActorOptions } from "./memory-servi
 import { bestEffortMarkMemoryResultsAccessed, searchMemories } from "./memory-search-service";
 
 type MemorySearchHit = Awaited<ReturnType<typeof searchMemories>>["results"][number];
+
+type ContextUnitRow = V4ProjectionHealthRow & {
+  unit_type: string;
+  speaker: string | null;
+  text: string;
+  event_at: number | null;
+  source_ref_json: string | null;
+  source_span_start: number | null;
+  source_span_end: number | null;
+  metadata_json: string;
+};
 
 type RetrieveMemoryContextResponse = {
   results: Array<Pick<
@@ -123,25 +136,15 @@ export async function retrieveMemoryContext(
       || search.meta.task_query?.applied && search.meta.task_query.coverage === "covered"))
     .slice(0, topK);
   const ids = selected.filter((result) => result.tenant_id !== "all").map((result) => result.id);
-  const selectedGenerationId = search.meta.retrieval?.generation_id ?? null;
+  const searchRetrieval = search.meta.retrieval;
+  const selectedGenerationId = searchRetrieval?.generation_id ?? null;
   const unitRows = ids.length === 0
-    ? { results: [] as Array<{
-        memory_id: string;
-        unit_type: string;
-        speaker: string | null;
-        text: string;
-        event_at: number | null;
-        source_ref_json: string | null;
-        source_span_start: number | null;
-        source_span_end: number | null;
-        metadata_json: string;
-        extraction_state: string;
-      }> }
+    ? { results: [] as ContextUnitRow[] }
     : selectedGenerationId
       ? await env.OPEN_BRAIN_DB.prepare(
-        `SELECT source_id AS memory_id, unit_type, speaker, text, event_at,
+        `SELECT id, source_id AS memory_id, unit_type, speaker, text, event_at,
                 source_ref_json, source_span_start, source_span_end,
-                metadata_json, extraction_state
+                metadata_json, extraction_state, degraded_reason, extractor_version, created_at
          FROM retrieval_units
          WHERE generation_id = ? AND tenant_id = ? AND source_type = 'memory'
            AND source_id IN (${ids.map(() => "?").join(",")})
@@ -151,21 +154,11 @@ export async function retrieveMemoryContext(
              WHEN 'ledger' THEN 3 ELSE 4
            END,
            event_at DESC`
-      ).bind(selectedGenerationId, tenantId, ...ids).all<{
-        memory_id: string;
-        unit_type: string;
-        speaker: string | null;
-        text: string;
-        event_at: number | null;
-        source_ref_json: string | null;
-        source_span_start: number | null;
-        source_span_end: number | null;
-        metadata_json: string;
-        extraction_state: string;
-      }>()
+      ).bind(selectedGenerationId, tenantId, ...ids).all<ContextUnitRow>()
       : await env.OPEN_BRAIN_DB.prepare(
-        `SELECT memory_id, unit_type, speaker, text, event_at, source_ref_json,
-                source_span_start, source_span_end, metadata_json, extraction_state
+        `SELECT id, memory_id, unit_type, speaker, text, event_at, source_ref_json,
+                source_span_start, source_span_end, metadata_json, extraction_state,
+                degraded_reason, extractor_version, created_at
          FROM memory_retrieval_units_v4
          WHERE tenant_id = ? AND memory_id IN (${ids.map(() => "?").join(",")})
          ORDER BY memory_id,
@@ -174,18 +167,7 @@ export async function retrieveMemoryContext(
              WHEN 'ledger' THEN 3 ELSE 4
            END,
            event_at DESC`
-      ).bind(tenantId, ...ids).all<{
-        memory_id: string;
-        unit_type: string;
-        speaker: string | null;
-        text: string;
-        event_at: number | null;
-        source_ref_json: string | null;
-        source_span_start: number | null;
-        source_span_end: number | null;
-        metadata_json: string;
-        extraction_state: string;
-      }>();
+      ).bind(tenantId, ...ids).all<ContextUnitRow>();
   const versionRows = ids.length === 0
     ? { results: [] as Array<{ memory_id: string; version: number; snapshot_json: string }> }
     : await env.OPEN_BRAIN_DB.prepare(
@@ -413,6 +395,17 @@ export async function retrieveMemoryContext(
     // The final budget pass can remove the only excerpt covering a requested subject.
     const coversTask = !taskPlan || coversLocalTaskQuery(evidence.map(item => ({ content: String(item.text ?? "") })), taskPlan);
     const hasDegradedExtraction = evidence.some(item => item.extraction_state !== "ready" && item.extraction_state !== "not_required");
+    // Recalculate after packing or trimming so unselected candidates cannot affect delivery.
+    const retrieval = searchRetrieval && search.search_mode === "hybrid_v4" && !selectedGenerationId
+      ? {
+          ...searchRetrieval,
+          ...summarizeV4ProjectionHealth(
+            new Set(evidence.filter((item) => item.tenant_id !== "all").map((item) => String(item.memory_id))),
+            unitRows.results,
+            searchRetrieval.degraded_reasons ?? []
+          )
+        }
+      : searchRetrieval;
     const disposition = deriveEvidenceDisposition({
       evidenceCount: coversTask ? evidence.length : 0,
       independentSourceCount: new Set(evidence.map((item) =>
@@ -422,7 +415,7 @@ export async function retrieveMemoryContext(
       conflictCount: conflicts.length,
       hasDegradedExtraction,
       hasLowConfidence: selected.some((item) => (memoryById.get(item.id)?.confidence_score ?? 0.5) < 0.5),
-      degradedReasons: search.meta.retrieval?.degraded_reasons ?? []
+      degradedReasons: retrieval?.degraded_reasons ?? []
     });
     const answerTemplate = evidenceAnswerTemplate(disposition, {
       hasTimeline: timeline.length > 0,
@@ -458,7 +451,7 @@ export async function retrieveMemoryContext(
       answerGuidance.instructions += "\n- 使用した記憶は題名と recorded_by.name（記録者）、recorded_by.client（記録元）を示してください。欠けた項目は不明としてください。";
     }
     return {
-      disposition, answerTemplate, legacyMissingEvidence, legacyAbstention, effectiveAbstention,
+      retrieval, disposition, answerTemplate, legacyMissingEvidence, legacyAbstention, effectiveAbstention,
       injectedEvidence, injectedCurrentState, injectedTimeline, injectedCharged, answerGuidance,
       total: injectedCharged + estimateTextTokens(answerGuidance.instructions)
     };
@@ -477,7 +470,7 @@ export async function retrieveMemoryContext(
     derived = derive();
   }
   const {
-    disposition, answerTemplate, legacyMissingEvidence, legacyAbstention, effectiveAbstention,
+    retrieval, disposition, answerTemplate, legacyMissingEvidence, legacyAbstention, effectiveAbstention,
     injectedEvidence, injectedCurrentState, injectedTimeline, injectedCharged, answerGuidance
   } = derived;
   if (shadowMode && legacyAbstention !== disposition.abstention_recommended) {
@@ -537,6 +530,7 @@ export async function retrieveMemoryContext(
     }),
     meta: {
       ...search.meta,
+      ...(retrieval ? { retrieval } : {}),
       ...(search.meta.task_query ? {
         task_query: { ...search.meta.task_query, coverage: taskPlan
           && coversLocalTaskQuery(injectedEvidence.map(item => ({ content: String(item.text ?? '') })), taskPlan)

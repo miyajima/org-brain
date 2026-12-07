@@ -192,6 +192,17 @@ const healthProject = "fixture";
 const healthPrincipal = "user:tester";
 const healthQuery = { project_id: healthProject, q: "marigold" };
 
+function configureHealthyRetrievalProviders(env: Env) {
+  env.AI = { async run(model: string) {
+    if (model.includes("reranker")) return { response: [{ id: 0, score: 0.99 }, { id: 1, score: 0.98 }] };
+    return { data: [[1, 0]] };
+  } } as unknown as Env["AI"];
+  env.MEMORY_VECTOR_INDEX_V3 = {
+    async describe() { return {}; },
+    async query() { return { matches: [] }; }
+  } as unknown as Env["MEMORY_VECTOR_INDEX_V3"];
+}
+
 async function withRetrievalHealthFixture(
   run: (fixture: ReturnType<typeof memoryD1Fixture>, addMemory: (name: string) => Promise<string>) => Promise<void>
 ) {
@@ -229,14 +240,7 @@ it("returns ready v4 evidence through MCP without v3 extraction warnings or lag"
       SET extraction_state = 'ready', degraded_reason = NULL, extractor_version = 'fixture-v4', created_at = ?
       WHERE memory_id = ?`).run(projectedAt, memoryId);
 
-    env.AI = { async run(model: string) {
-      if (model.includes("reranker")) return { response: [{ id: 0, score: 0.99 }] };
-      return { data: [[1, 0]] };
-    } } as unknown as Env["AI"];
-    env.MEMORY_VECTOR_INDEX_V3 = {
-      async describe() { return {}; },
-      async query() { return { matches: [] }; }
-    } as unknown as Env["MEMORY_VECTOR_INDEX_V3"];
+    configureHealthyRetrievalProviders(env);
 
     const call = memoryToolCaller(env, healthTenant);
     const retrieve = () => call(healthPrincipal, "Codex", "orgbrain_memories_retrieve_context", healthQuery);
@@ -309,5 +313,67 @@ it("retains v4 degradation, missing projections and provider outages for returne
       degraded: true, degraded_reasons: ["atomic_extractor_not_configured"], extractor_version: "1"
     });
     expect(v3.meta.retrieval?.projection_lag_ms).toBeGreaterThanOrEqual(before - 1);
+  });
+});
+
+it("uses only the packed MCP evidence for v4 projection health", async () => {
+  await withRetrievalHealthFixture(async ({ env, sql }, addMemory) => {
+    const ready = await addMemory("ready");
+    const pending = await addMemory("pending");
+    const readyAt = Date.now() - 12_000;
+    const setProjection = sql.prepare(`UPDATE memory_retrieval_units_v4
+      SET extraction_state = ?, degraded_reason = ?, extractor_version = ?, created_at = ?
+      WHERE memory_id = ?`);
+    setProjection.run("ready", null, "returned-v4", readyAt, ready);
+    setProjection.run("degraded", "semantic_index_pending", "pending-v4", readyAt + 10_000, pending);
+    // Keep the pending memory in the v3 channel and make the ready result rank first.
+    sql.prepare("DELETE FROM memory_retrieval_units_v4_fts WHERE memory_id = ?").run(pending);
+    configureHealthyRetrievalProviders(env);
+    const call = memoryToolCaller(env, healthTenant);
+    const retrieve = (top_k: number, token_budget = 2_000) =>
+      call(healthPrincipal, "Codex", "orgbrain_memories_retrieve_context", { ...healthQuery, top_k, token_budget });
+    const before = Date.now();
+
+    const mixed = await retrieve(2);
+    expect(mixed.results.map(({ id }: { id: string }) => id)).toEqual([ready, pending]);
+    expect(mixed.meta.retrieval).toMatchObject({
+      degraded: true, degraded_reasons: ["semantic_index_pending"], extractor_version: "pending-v4"
+    });
+    expect(mixed.evidence_bundle.answer_guidance.response_mode).toBe("answer_with_warning");
+
+    const expectOnlyReady = (context: Awaited<ReturnType<typeof retrieve>>) => {
+      expect(context.results.map(({ id }: { id: string }) => id)).toEqual([ready]);
+      expect(context.evidence_bundle.evidence).toEqual([
+        expect.objectContaining({ memory_id: ready, extraction_state: "ready" })
+      ]);
+      expect(context.meta.retrieval).toMatchObject({
+        degraded: false, degraded_reasons: [], extractor_version: "returned-v4"
+      });
+      expect(context.meta.retrieval.projection_lag_ms).toBeGreaterThanOrEqual(before - readyAt);
+      expect(context.meta.retrieval.projection_lag_ms).toBeLessThanOrEqual(Date.now() - readyAt);
+      expect(context.evidence_bundle).toMatchObject({
+        evidence_status: "sufficient", answer_guidance: { response_mode: "answer" }
+      });
+    };
+
+    expectOnlyReady(await retrieve(1));
+    sql.prepare("UPDATE memory_retrieval_units_v4 SET source_ref_json = ? WHERE memory_id = ?")
+      .run(JSON.stringify({ ref: `file:${"a".repeat(1_000)}` }), pending);
+    expectOnlyReady(await retrieve(2, 512));
+
+    sql.prepare("DELETE FROM memory_retrieval_units_v4 WHERE memory_id = ?").run(pending);
+    const unprojected = await retrieve(2);
+    expect(unprojected.results.map(({ id }: { id: string }) => id)).toEqual([ready, pending]);
+    expect(unprojected.meta.retrieval).toMatchObject({
+      degraded: true, degraded_reasons: ["v4_projection_missing"], extractor_version: "returned-v4"
+    });
+    expect(unprojected.evidence_bundle.answer_guidance.response_mode).toBe("answer_with_warning");
+
+    delete env.MEMORY_VECTOR_INDEX_V3;
+    const outage = await retrieve(1);
+    expect(outage.meta.retrieval).toMatchObject({
+      degraded: true, degraded_reasons: ["semantic_provider_unavailable"], extractor_version: "returned-v4"
+    });
+    expect(outage.evidence_bundle.answer_guidance.response_mode).toBe("answer_with_warning");
   });
 });
