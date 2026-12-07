@@ -776,6 +776,13 @@ function dedupeFinalCandidates(candidates: SearchCandidate[], limit: number): Se
   return results;
 }
 
+function retrievalProviderDegradedReasons(options: MemorySearchOptions): string[] {
+  const reasons: string[] = [];
+  if (options.semanticHits === undefined) reasons.push("semantic_provider_unavailable");
+  if (options.rerankerScores === undefined) reasons.push("reranker_unavailable");
+  return reasons;
+}
+
 /**
  * Unit-level product retrieval. Gold labels and benchmark identifiers never
  * enter this function: its only inputs are the caller query, tenant/project
@@ -1145,8 +1152,7 @@ export async function searchTenantRetrievalUnitsV3(
       .filter((unit) => unit.extraction_state !== "ready")
       .map((unit) => unit.degraded_reason || "atomic_extraction_degraded")
   )];
-  if (options.semanticHits === undefined) degradedReasons.push("semantic_provider_unavailable");
-  if (options.rerankerScores === undefined) degradedReasons.push("reranker_unavailable");
+  degradedReasons.push(...retrievalProviderDegradedReasons(options));
   const latestProjectionAt = allUnits.length > 0 ? Math.max(...allUnits.map((unit) => unit.created_at)) : null;
 
   return {
@@ -1294,7 +1300,33 @@ export async function searchTenantRetrievalUnitsV4(
     )
     .slice(0, limit)
     .map((result) => ({ ...result, score: Number((scores.get(result.id) ?? 0).toFixed(6)) }));
-  const degradedReasons = base.meta.retrieval?.degraded_reasons ?? [];
+  // The v3 candidate channel reports on its own projections, including candidates
+  // that did not make the final v4 result set.
+  const projectionIds = results.map(({ id }) => id);
+  const projectionRows = projectionIds.length === 0
+    ? []
+    : (await db.prepare(
+        `SELECT memory_id, extraction_state, degraded_reason, extractor_version, created_at
+         FROM memory_retrieval_units_v4
+         WHERE tenant_id = ? AND memory_id IN (${projectionIds.map(() => "?").join(",")})
+           AND (? IS NULL OR project_id = ?)
+         ORDER BY created_at DESC, id`
+      ).bind(options.tenantId, ...projectionIds, projectId, projectId)
+        .all<Pick<RetrievalUnitCandidateRow,
+          "memory_id" | "extraction_state" | "degraded_reason" | "extractor_version" | "created_at"
+        >>()).results;
+  const degradedReasons = new Set(retrievalProviderDegradedReasons(options));
+  const projectedIds = new Set<string>();
+  for (const row of projectionRows) {
+    projectedIds.add(row.memory_id);
+    if (row.extraction_state !== "ready") {
+      degradedReasons.add(row.degraded_reason || "atomic_extraction_degraded");
+    }
+  }
+  if (projectionIds.some((id) => !projectedIds.has(id))) {
+    degradedReasons.add("v4_projection_missing");
+  }
+  const latestProjection = projectionRows[0];
   const channelCandidateCounts = Object.fromEntries(
     ["atomic", "profile", "ledger", "timeline", "segment"].map((unitType) => [
       unitType,
@@ -1314,8 +1346,10 @@ export async function searchTenantRetrievalUnitsV4(
       top_result_ranks: results.map((result) => result.score),
       retrieval: {
         ...base.meta.retrieval!,
-        degraded: degradedReasons.length > 0,
-        degraded_reasons: [...new Set(degradedReasons)],
+        degraded: degradedReasons.size > 0,
+        degraded_reasons: [...degradedReasons],
+        extractor_version: latestProjection?.extractor_version ?? null,
+        projection_lag_ms: latestProjection ? Math.max(0, Date.now() - latestProjection.created_at) : null,
         parent_candidate_count: base.results.length,
         semantic_candidate_count: semanticHits.length,
         embedding_version: options.semanticProvider ?? null,
